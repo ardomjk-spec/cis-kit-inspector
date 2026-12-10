@@ -1,0 +1,1440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
+  <script src="static_cis_engine.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --panel: #1e293b;
+      --panel-2: #273449;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --danger: #ef4444;
+      --warn: #f59e0b;
+      --success: #10b981;
+      --info: #38bdf8;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      flex-wrap: wrap;
+    }
+    .brand-badge {
+      background: var(--primary);
+      color: white;
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-weight: 600;
+    }
+    .privacy-badge {
+      background: rgba(16, 185, 129, 0.16);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    .toolbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      background: var(--panel-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 7px 12px;
+      border-radius: 7px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: all 0.15s;
+    }
+    button:hover { background: #334155; }
+    button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    button.primary:hover { background: var(--primary-hover); }
+    button.success { background: var(--success); border-color: var(--success); color: #052e16; font-weight: 600; }
+    button.success:hover { opacity: 0.92; }
+    button.active-toggle { background: #7c3aed; border-color: #7c3aed; color: #fff; }
+
+    .stats-bar {
+      background: #162032;
+      border-bottom: 1px solid var(--border);
+      padding: 7px 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12.5px;
+      flex-wrap: wrap;
+    }
+    .stat-pills { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .pill {
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 12px;
+      border: 1px solid transparent;
+    }
+    .pill.red { background: rgba(239,68,68,.15); color: #fca5a5; border-color: rgba(239,68,68,.35); }
+    .pill.amber { background: rgba(245,158,11,.15); color: #fcd34d; border-color: rgba(245,158,11,.35); }
+    .pill.blue { background: rgba(56,189,248,.15); color: #7dd3fc; border-color: rgba(56,189,248,.35); }
+    .pill.green { background: rgba(16,185,129,.15); color: #6ee7b7; border-color: rgba(16,185,129,.35); }
+    .pill.gray { background: rgba(148,163,184,.12); color: #cbd5e1; border-color: rgba(148,163,184,.25); }
+    .esign-note { color: #fbbf24; font-size: 11.5px; }
+
+    #upload-screen {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .dropzone {
+      width: 100%;
+      max-width: 580px;
+      background: var(--panel);
+      border: 2px dashed #475569;
+      border-radius: 16px;
+      padding: 48px 32px;
+      text-align: center;
+      transition: all 0.2s;
+      cursor: pointer;
+    }
+    .dropzone.dragover {
+      border-color: var(--primary);
+      background: rgba(59,130,246,0.08);
+    }
+    .dropzone h2 { margin: 0 0 10px; font-size: 22px; }
+    .dropzone p { color: var(--muted); margin: 0 0 22px; line-height: 1.55; font-size: 14px; }
+
+    #workspace { flex: 1; display: none; overflow: hidden; }
+    .layout { display: flex; height: 100%; width: 100%; }
+
+    .sidebar {
+      width: 420px;
+      min-width: 340px;
+      max-width: 480px;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+    }
+    .tabs {
+      display: flex;
+      border-bottom: 1px solid var(--border);
+      padding: 6px 8px 0;
+      gap: 4px;
+      overflow-x: auto;
+    }
+    .tab {
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      border-radius: 6px 6px 0 0;
+      padding: 7px 10px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .tab.active {
+      color: #fff;
+      border-bottom-color: var(--primary);
+      background: rgba(59,130,246,0.1);
+    }
+    .search-box {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      gap: 6px;
+    }
+    .search-box input {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      color: var(--text);
+      font-size: 12.5px;
+    }
+    .field-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .field-card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      cursor: pointer;
+      transition: border-color 0.15s;
+    }
+    .field-card.selected { box-shadow: 0 0 0 1px var(--primary); }
+    .field-card.status-missing { border-left-color: var(--danger); }
+    .field-card.status-error { border-left-color: var(--warn); }
+    .field-card.status-autofillable { border-left-color: var(--info); }
+    .field-card.status-filled { border-left-color: var(--success); }
+    .field-card.status-employer { border-left-color: #64748b; }
+
+    .fc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; margin-bottom: 4px; }
+    .fc-title { font-weight: 600; font-size: 13px; }
+    .fc-meta { font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+    .fc-issue {
+      font-size: 11.5px;
+      color: #fcd34d;
+      background: rgba(245,158,11,0.12);
+      padding: 4px 7px;
+      border-radius: 5px;
+      margin-bottom: 7px;
+    }
+    .fc-issue.missing-msg { color: #fca5a5; background: rgba(239,68,68,0.12); }
+    .fc-issue.auto-msg { color: #7dd3fc; background: rgba(56,189,248,0.12); }
+
+    .fc-input-row { display: flex; gap: 6px; align-items: center; }
+    .fc-input-row input {
+      flex: 1;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 6px 8px;
+      color: #fff;
+      font-size: 12.5px;
+    }
+    .fc-input-row input:focus { outline: none; border-color: var(--primary); }
+    .mini-btn { padding: 5px 8px; font-size: 11px; border-radius: 5px; }
+
+    .viewer-pane { flex: 1; display: flex; flex-direction: column; background: #0b1120; overflow: hidden; }
+    .viewer-controls {
+      padding: 8px 14px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+    }
+    .page-nav { display: flex; align-items: center; gap: 8px; }
+    .page-nav select {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12.5px;
+    }
+    .canvas-scroll {
+      flex: 1;
+      overflow: auto;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 20px;
+    }
+    .page-stage {
+      position: relative;
+      display: inline-block;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.55);
+      background: #fff;
+      user-select: none;
+    }
+    .page-stage.click-mode { cursor: crosshair; }
+    .page-stage img { display: block; width: 760px; height: auto; }
+
+    .overlay-layer { position: absolute; inset: 0; pointer-events: none; }
+    .field-box {
+      position: absolute;
+      pointer-events: auto;
+      border-radius: 3px;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .field-box.missing { border: 1.5px dashed rgba(239,68,68,0.85); background: rgba(239,68,68,0.12); }
+    .field-box.error { border: 1.5px solid rgba(245,158,11,0.95); background: rgba(245,158,11,0.16); }
+    .field-box.autofillable { border: 1.5px dashed rgba(56,189,248,0.9); background: rgba(56,189,248,0.14); }
+    .field-box.filled { border: 1px solid rgba(16,185,129,0.35); background: rgba(16,185,129,0.06); }
+    .field-box.employer { border: 1px dashed rgba(148,163,184,0.65); background: rgba(148,163,184,0.09); }
+    .field-box.erased { border: 1.5px dashed #ef4444; background: rgba(255,255,255,0.95); }
+    .field-box.active-box { box-shadow: 0 0 0 2px #3b82f6; z-index: 5; }
+    .whiteout-box {
+      position: absolute;
+      pointer-events: auto;
+      background: rgba(255,255,255,0.96);
+      border: 1.5px dashed #ef4444;
+      cursor: move;
+    }
+    .resize-handle {
+      position: absolute;
+      right: -4px;
+      bottom: -4px;
+      width: 9px;
+      height: 9px;
+      background: #3b82f6;
+      border: 1px solid #fff;
+      border-radius: 2px;
+      cursor: nwse-resize;
+      pointer-events: auto;
+    }
+    .field-box.move-mode { cursor: move; box-shadow: inset 0 0 0 1px rgba(59,130,246,0.4); }
+    button.move-toggle { background: #0284c7; border-color: #0284c7; color: #fff; }
+    .whiteout-draft {
+      position: absolute;
+      pointer-events: none;
+      background: rgba(255,255,255,0.75);
+      border: 1.5px dashed #ef4444;
+    }
+    .page-stage.erase-mode { cursor: crosshair; }
+    button.erase-toggle { background: #dc2626; border-color: #dc2626; color: #fff; }
+    .mini-btn.danger { border-color: rgba(239,68,68,0.5); color: #fca5a5; }
+    .mini-btn.danger:hover { background: rgba(239,68,68,0.2); }
+
+    .live-text-preview {
+      position: absolute;
+      color: #000000;
+      font-weight: 400;
+      font-family: "Times New Roman", Times, serif;
+      white-space: nowrap;
+      pointer-events: auto;
+      cursor: move;
+      padding: 0;
+      line-height: 1.0;
+      border: 1px dashed transparent;
+      border-radius: 2px;
+    }
+    .live-text-preview.blue-ink, .manual-badge.blue-ink {
+      color: #0d2b7a;
+      font-family: Helvetica, Arial, sans-serif;
+      font-weight: 600;
+    }
+    .live-text-preview:hover {
+      border-color: #3b82f6;
+      background: rgba(59,130,246,0.12);
+    }
+    .live-text-preview.masked { background: rgba(255,255,255,0.96); border-radius: 2px; }
+
+    .manual-badge {
+      position: absolute;
+      pointer-events: auto;
+      background: rgba(124, 58, 237, 0.08);
+      border: 1px dashed rgba(124, 58, 237, 0.6);
+      color: #000000;
+      font-family: "Times New Roman", Times, serif;
+      font-weight: 400;
+      padding: 0 2px;
+      border-radius: 2px;
+      cursor: move;
+      white-space: pre;
+      line-height: 1.25;
+    }
+    .manual-badge.masked { background: rgba(255,255,255,0.96); }
+    .chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chip-btn {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: #cbd5e1;
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .chip-btn:hover { border-color: var(--primary); color: #fff; }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0,0,0,0.65);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      width: 100%;
+      max-width: 640px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .modal h3 { margin: 0; font-size: 16px; }
+    .modal textarea {
+      width: 100%;
+      height: 300px;
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-size: 12.5px;
+      line-height: 1.5;
+      resize: vertical;
+    }
+    .modal-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .modal input[type="number"] {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <span>CIS Kit Inspector &amp; Auto-Filler</span>
+    <span class="brand-badge">GitHub Pages Static Edition</span>
+    <span class="privacy-badge">100% Private: Runs Locally in Browser</span>
+  </div>
+  <div class="toolbar" id="main-toolbar" style="display:none;">
+    <button onclick="resetUpload()">Upload Another PDF</button>
+    <button class="primary" onclick="autoFillAll()">Auto-Fill All Suggested</button>
+    <button id="click-mode-btn" onclick="toggleClickMode()">+ Write Anywhere: OFF</button>
+    <button id="move-mode-btn" onclick="toggleMoveBoxMode()">Move Boxes: OFF</button>
+    <button id="erase-mode-btn" onclick="toggleEraseMode()">Eraser / Whiteout: OFF</button>
+    <button onclick="openReportModal()">Candidate Discrepancy Msg</button>
+    <button class="success" onclick="downloadUpdatedPDF()">Download Updated PDF</button>
+  </div>
+</header>
+
+<div class="stats-bar" id="stats-bar" style="display:none;">
+  <div class="stat-pills" id="stat-pills"></div>
+  <div class="esign-note">Note: Editing an Aadhaar-eSigned PDF creates an updated draft (breaks original eSign; re-eSign if required).</div>
+</div>
+
+<!-- Upload Screen -->
+<div id="upload-screen">
+  <div class="dropzone" id="dropzone" onclick="document.getElementById('file-input').click()">
+    <h2>Upload CIS / Joining Kit PDF</h2>
+    <p>
+      Scans all 18 pages inside your browser (files are never uploaded to any server).<br />
+      Highlights missing fields &amp; errors, auto-fills from existing kit data, and lets you write anywhere on any page.
+    </p>
+    <button class="primary" type="button">Choose PDF File</button>
+    <input type="file" id="file-input" accept="application/pdf" style="display:none" />
+    <div id="upload-status" style="margin-top:14px; font-size:13px; color:#93c5fd;"></div>
+  </div>
+</div>
+
+<!-- Main Workspace -->
+<div id="workspace">
+  <div class="layout">
+    <div class="sidebar">
+      <div class="tabs">
+        <button class="tab active" data-tab="issues" onclick="setTab('issues')">Missing &amp; Errors</button>
+        <button class="tab" data-tab="autofill" onclick="setTab('autofill')">Auto-Fillable</button>
+        <button class="tab" data-tab="page" onclick="setTab('page')">This Page</button>
+        <button class="tab" data-tab="all" onclick="setTab('all')">All Fields</button>
+        <button class="tab" data-tab="manual" onclick="setTab('manual')">Notes &amp; Erasers</button>
+      </div>
+      <div class="search-box">
+        <input type="text" id="search-input" placeholder="Search field, page, or issue..." oninput="renderSidebar()" />
+      </div>
+      <div class="field-list" id="field-list"></div>
+    </div>
+
+    <div class="viewer-pane">
+      <div class="viewer-controls">
+        <div class="page-nav">
+          <button onclick="changePage(-1)">&larr; Prev</button>
+          <select id="page-select" onchange="goToPage(parseInt(this.value, 10))"></select>
+          <button onclick="changePage(1)">Next &rarr;</button>
+        </div>
+        <div style="display:flex; align-items:center; gap:10px; font-size:12px; color:var(--muted);">
+          <label style="display:flex; align-items:center; gap:5px;">Style:
+            <select id="text-style-select" onchange="setTextStyle(this.value)" style="background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:3px 6px; font-size:12px;">
+              <option value="match">Match Form (Times 8pt Black)</option>
+              <option value="blue">Blue Pen (Helvetica)</option>
+            </select>
+          </label>
+          <span>Zoom:</span>
+          <input type="range" min="550" max="1100" value="760" oninput="setZoom(this.value)" />
+          <span id="click-hint" style="color:#c4b5fd;">Drag any text to move it, or double-click anywhere to add text</span>
+        </div>
+      </div>
+
+      <div class="canvas-scroll">
+        <div class="page-stage" id="page-stage" onclick="handlePageClick(event)" ondblclick="handlePageDblClick(event)" onmousedown="handleStageMouseDown(event)">
+          <img id="page-img" src="" alt="PDF Page" draggable="false" />
+          <div class="overlay-layer" id="overlay-layer"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Discrepancy Message Modal -->
+<div class="modal-backdrop" id="report-modal">
+  <div class="modal">
+    <h3>Candidate Discrepancy Checklist (WhatsApp / Email Ready)</h3>
+    <textarea id="report-textarea"></textarea>
+    <div class="modal-row" style="justify-content:flex-end;">
+      <button onclick="copyReport()">Copy to Clipboard</button>
+      <button class="primary" onclick="closeModal('report-modal')">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Click-Anywhere Text Modal -->
+<div class="modal-backdrop" id="manual-modal">
+  <div class="modal" style="max-width:460px;">
+    <h3 id="manual-modal-title">Add Text on Page <span id="manual-page-label"></span></h3>
+    <textarea id="manual-text-input" placeholder="Type text here... (Enter to place, Shift+Enter for new line)" style="height:90px;"></textarea>
+    <div class="chip-row">
+      <button type="button" class="chip-btn" onclick="insertChip('NA')">NA</button>
+      <button type="button" class="chip-btn" onclick="insertChip('NO')">NO</button>
+      <button type="button" class="chip-btn" onclick="insertChip('YES')">YES</button>
+      <button type="button" class="chip-btn" onclick="insertChip('FATHER')">FATHER</button>
+      <button type="button" class="chip-btn" onclick="insertChip('PRESENT')">PRESENT</button>
+      <button type="button" class="chip-btn" onclick="insertChip('--------------------')">Strikeout Line</button>
+    </div>
+    <div class="modal-row">
+      <label style="font-size:12.5px;">Font size:
+        <input type="number" id="manual-font-size" value="8" min="6" max="24" step="0.5" style="width:70px;" />
+      </label>
+      <label style="font-size:12.5px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+        <input type="checkbox" id="manual-mask" /> Cover old text (white background)
+      </label>
+    </div>
+    <div class="modal-row" style="justify-content:space-between;">
+      <button type="button" id="manual-delete-btn" style="display:none; border-color:var(--danger); color:#fca5a5;" onclick="deleteActiveManual()">Delete</button>
+      <div class="modal-row" style="margin-left:auto;">
+        <button type="button" onclick="closeModal('manual-modal')">Cancel</button>
+        <button type="button" class="primary" onclick="saveManualAnnotation()">Save Text</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  if (window.pdfjsLib) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  }
+
+  let state = {
+    filename: "CIS_Kit.pdf",
+    pdfBytes: null,
+    pdfDoc: null,
+    renderedPages: {}, // pageNum -> dataURL
+    pageCount: 0,
+    pages: [],
+    currentPage: 1,
+    activeTab: "issues",
+    selectedFieldId: null,
+    masterProfile: {},
+    fields: [],
+    edits: {},
+    erased: {},
+    manualAnnotations: [],
+    whiteouts: [],
+    clickMode: false,
+    moveBoxMode: false,
+    eraseMode: false,
+    textStyle: "match",
+    pendingClick: null,
+    imgDisplayWidth: 760
+  };
+
+  const dropzone = document.getElementById("dropzone");
+  const fileInput = document.getElementById("file-input");
+
+  dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("dragover"); });
+  dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+  dropzone.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("dragover");
+    if (e.dataTransfer.files.length) handleFileUpload(e.dataTransfer.files[0]);
+  });
+  fileInput.addEventListener("change", (e) => {
+    if (e.target.files.length) handleFileUpload(e.target.files[0]);
+  });
+
+  async function handleFileUpload(file) {
+    const statusEl = document.getElementById("upload-status");
+    if (!window.pdfjsLib || !window.PDFLib) {
+      statusEl.textContent = "PDF libraries could not load. Please check internet connection and refresh.";
+      return;
+    }
+    statusEl.textContent = "Reading PDF in browser, extracting fields, and checking consistency...";
+
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      state.pdfBytes = new Uint8Array(arrayBuf);
+      state.filename = file.name || "CIS_Kit.pdf";
+
+      const loadingTask = pdfjsLib.getDocument({ data: state.pdfBytes.slice() });
+      const pdfDoc = await loadingTask.promise;
+      state.pdfDoc = pdfDoc;
+      state.renderedPages = {};
+
+      const analyzer = new StaticCISEngine.StaticCISAnalyzer(pdfDoc);
+      await analyzer.prepare();
+      const data = analyzer.analyze();
+
+      state.pageCount = data.page_count;
+      state.pages = data.pages;
+      state.masterProfile = data.master_profile || {};
+      state.fields = data.fields || [];
+      state.edits = {};
+      state.erased = {};
+      state.manualAnnotations = [];
+      state.whiteouts = [];
+      state.currentPage = 1;
+      state.selectedFieldId = null;
+
+      document.getElementById("upload-screen").style.display = "none";
+      document.getElementById("workspace").style.display = "flex";
+      document.getElementById("main-toolbar").style.display = "flex";
+      document.getElementById("stats-bar").style.display = "flex";
+
+      populatePageSelect();
+      updateStats();
+      renderSidebar();
+      await goToPage(1);
+    } catch (err) {
+      statusEl.textContent = "Error reading PDF: " + err.message;
+    }
+  }
+
+  function resetUpload() {
+    document.getElementById("workspace").style.display = "none";
+    document.getElementById("main-toolbar").style.display = "none";
+    document.getElementById("stats-bar").style.display = "none";
+    document.getElementById("upload-screen").style.display = "flex";
+    document.getElementById("upload-status").textContent = "";
+    fileInput.value = "";
+  }
+
+  function populatePageSelect() {
+    const sel = document.getElementById("page-select");
+    sel.innerHTML = "";
+    for (let i = 1; i <= state.pageCount; i++) {
+      const issuesOnPg = state.fields.filter(f => f.page === i && getEffectiveStatus(f) !== "filled" && f.category !== "employer").length;
+      const opt = document.createElement("option");
+      opt.value = i;
+      opt.textContent = `Page ${i} of ${state.pageCount}` + (issuesOnPg ? ` (${issuesOnPg} pending)` : " ✓");
+      sel.appendChild(opt);
+    }
+  }
+
+  function getEffectiveStatus(f) {
+    if (state.erased[f.id]) return "erased";
+    const editedVal = state.edits[f.id];
+    if (editedVal !== undefined && editedVal.trim() !== "") return "filled";
+    return f.status;
+  }
+
+  function updateStats() {
+    let missing = 0, errors = 0, autofill = 0, filled = 0, employer = 0, erased = 0;
+    state.fields.forEach(f => {
+      const st = getEffectiveStatus(f);
+      if (st === "missing") missing++;
+      else if (st === "error") errors++;
+      else if (st === "autofillable") autofill++;
+      else if (st === "filled") filled++;
+      else if (st === "erased") erased++;
+      else if (st === "employer") employer++;
+    });
+
+    const candidateName = state.masterProfile.name || "Candidate";
+    document.getElementById("stat-pills").innerHTML = `
+      <span class="pill gray">${escapeHtml(candidateName)}</span>
+      <span class="pill red">Missing: ${missing}</span>
+      <span class="pill amber">Errors / Typos: ${errors}</span>
+      <span class="pill blue">Auto-Fill Ready: ${autofill}</span>
+      <span class="pill green">Completed: ${filled}</span>
+      ${erased ? `<span class="pill red">Erased: ${erased}</span>` : ""}
+      <span class="pill gray">HR / Employer: ${employer}</span>
+    `;
+    populatePageSelect();
+    document.getElementById("page-select").value = state.currentPage;
+  }
+
+  function setTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll(".tab").forEach(t => t.classList.toggle("active", t.dataset.tab === tab));
+    renderSidebar();
+  }
+
+  function renderSidebar() {
+    const container = document.getElementById("field-list");
+    const q = (document.getElementById("search-input").value || "").toLowerCase();
+    container.innerHTML = "";
+
+    if (state.activeTab === "manual") {
+      if (!state.manualAnnotations.length && !state.whiteouts.length) {
+        container.innerHTML = `<div style="color:var(--muted); font-size:13px; padding:12px;">
+          No manual notes or whiteout erasers added yet.<br/><br/>
+          • <b>Double-click anywhere</b> on any PDF page to write text.<br/>
+          • Turn ON <b>Eraser / Whiteout</b> and drag a box over any old entry to erase it.
+        </div>`;
+        return;
+      }
+      state.manualAnnotations.forEach(ann => {
+        const div = document.createElement("div");
+        div.className = "field-card";
+        div.innerHTML = `
+          <div class="fc-head">
+            <span class="fc-title">Page ${ann.page}: "${escapeHtml(ann.text)}"</span>
+            <button class="mini-btn danger" onclick="deleteManual('${ann.id}', event)">Delete</button>
+          </div>
+          <div class="fc-meta">Text note • Position (${Math.round(ann.x)}, ${Math.round(ann.y)}) • ${ann.fontSize}pt</div>
+        `;
+        div.onclick = () => goToPage(ann.page);
+        container.appendChild(div);
+      });
+      state.whiteouts.forEach(wo => {
+        const div = document.createElement("div");
+        div.className = "field-card status-missing";
+        div.innerHTML = `
+          <div class="fc-head">
+            <span class="fc-title">Page ${wo.page}: Whiteout Eraser Box</span>
+            <button class="mini-btn danger" onclick="deleteWhiteout('${wo.id}', event)">Remove</button>
+          </div>
+          <div class="fc-meta">Erases area (${Math.round(wo.x0)}, ${Math.round(wo.y0)}) to (${Math.round(wo.x1)}, ${Math.round(wo.y1)})</div>
+        `;
+        div.onclick = () => goToPage(wo.page);
+        container.appendChild(div);
+      });
+      return;
+    }
+
+    const filtered = state.fields.filter(f => {
+      const st = getEffectiveStatus(f);
+      if (state.activeTab === "issues" && !["missing", "error", "autofillable"].includes(st)) return false;
+      if (state.activeTab === "autofill" && !f.suggested_value) return false;
+      if (state.activeTab === "page" && f.page !== state.currentPage) return false;
+      if (q) {
+        const hay = `${f.label} ${f.section} page ${f.page} ${f.issue_message} ${f.current_value}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (!filtered.length) {
+      container.innerHTML = `<div style="color:var(--muted); font-size:13px; padding:12px;">No matching fields in this view.</div>`;
+      return;
+    }
+
+    filtered.forEach(f => {
+      const st = getEffectiveStatus(f);
+      const editVal = state.edits[f.id] !== undefined ? state.edits[f.id] : "";
+      const card = document.createElement("div");
+      card.className = `field-card status-${st}` + (state.selectedFieldId === f.id ? " selected" : "");
+      card.id = `card-${f.id}`;
+      card.onclick = () => selectField(f);
+
+      let issueHtml = "";
+      if (st === "erased") {
+        issueHtml = `<div class="fc-issue missing-msg">Marked to ERASE old entry from PDF</div>`;
+      } else if (st !== "filled" && f.issue_message) {
+        const cls = st === "missing" ? "missing-msg" : (st === "autofillable" ? "auto-msg" : "");
+        issueHtml = `<div class="fc-issue ${cls}">${escapeHtml(f.issue_message)}</div>`;
+      }
+
+      const currentHtml = f.current_value
+        ? `<div class="fc-meta">Current in PDF: <b style="color:#e2e8f0">${escapeHtml(f.current_value)}</b></div>`
+        : `<div class="fc-meta">Current in PDF: <i style="color:#f87171">(blank)</i></div>`;
+
+      const sugBtn = f.suggested_value && editVal !== f.suggested_value
+        ? `<button class="mini-btn primary" onclick="applySuggestion('${f.id}', event)">Fill: "${escapeHtml(truncate(f.suggested_value, 16))}"</button>`
+        : "";
+
+      const eraseBtn = f.current_value
+        ? (state.erased[f.id]
+            ? `<button class="mini-btn" onclick="toggleEraseField('${f.id}', event)">Undo</button>`
+            : `<button class="mini-btn danger" onclick="toggleEraseField('${f.id}', event)" title="Erase this existing text from PDF">Erase</button>`)
+        : "";
+
+      card.innerHTML = `
+        <div class="fc-head">
+          <span class="fc-title">${escapeHtml(f.label)}</span>
+          <span class="pill gray" style="font-size:10px; padding:2px 6px;">Pg ${f.page}</span>
+        </div>
+        <div class="fc-meta">${escapeHtml(f.section)} • ${escapeHtml(f.category)}</div>
+        ${currentHtml}
+        ${issueHtml}
+        <div class="fc-input-row" onclick="event.stopPropagation()">
+          <input id="input-${f.id}" type="text" placeholder="Type new value or click Erase..." value="${escapeHtml(editVal)}"
+                 oninput="updateEdit('${f.id}', this.value)" />
+          ${sugBtn}
+          ${eraseBtn}
+        </div>
+      `;
+      container.appendChild(card);
+    });
+  }
+
+  function selectField(f) {
+    state.selectedFieldId = f.id;
+    if (f.page !== state.currentPage) {
+      goToPage(f.page);
+    } else {
+      renderOverlays();
+    }
+    renderSidebar();
+  }
+
+  function updateEdit(fid, val) {
+    if (val === "") delete state.edits[fid];
+    else {
+      delete state.erased[fid];
+      state.edits[fid] = val;
+    }
+    updateStats();
+    renderOverlays();
+  }
+
+  function toggleEraseField(fid, event) {
+    if (event) event.stopPropagation();
+    if (state.erased[fid]) {
+      delete state.erased[fid];
+    } else {
+      delete state.edits[fid];
+      state.erased[fid] = true;
+    }
+    updateStats();
+    renderSidebar();
+    renderOverlays();
+  }
+
+  function applySuggestion(fid, event) {
+    if (event) event.stopPropagation();
+    const f = state.fields.find(item => item.id === fid);
+    if (!f || !f.suggested_value) return;
+    delete state.erased[fid];
+    state.edits[fid] = f.suggested_value;
+    updateStats();
+    renderSidebar();
+    renderOverlays();
+  }
+
+  function autoFillAll() {
+    let count = 0;
+    state.fields.forEach(f => {
+      if (f.suggested_value && !state.edits[f.id] && (f.status === "autofillable" || f.status === "error")) {
+        state.edits[f.id] = f.suggested_value;
+        count++;
+      }
+    });
+    updateStats();
+    renderSidebar();
+    renderOverlays();
+    if (count === 0) alert("No additional auto-fillable suggestions remaining.");
+  }
+
+  async function renderPageToDataUrl(pg) {
+    if (state.renderedPages[pg]) return state.renderedPages[pg];
+    const page = await state.pdfDoc.getPage(pg);
+    const vp = page.getViewport({ scale: 2.0 });
+    const canvas = document.createElement("canvas");
+    canvas.width = vp.width;
+    canvas.height = vp.height;
+    const ctx = canvas.getContext("2d");
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
+    const url = canvas.toDataURL("image/png");
+    state.renderedPages[pg] = url;
+    return url;
+  }
+
+  async function goToPage(pg) {
+    if (!state.pdfDoc || pg < 1 || pg > state.pageCount) return;
+    state.currentPage = pg;
+    document.getElementById("page-select").value = pg;
+    const img = document.getElementById("page-img");
+    const dataUrl = await renderPageToDataUrl(pg);
+    img.onload = () => renderOverlays();
+    img.src = dataUrl;
+    if (state.activeTab === "page") renderSidebar();
+  }
+
+  function changePage(delta) {
+    goToPage(state.currentPage + delta);
+  }
+
+  function setZoom(px) {
+    state.imgDisplayWidth = parseInt(px, 10);
+    document.getElementById("page-img").style.width = `${state.imgDisplayWidth}px`;
+    renderOverlays();
+  }
+
+  function renderOverlays() {
+    const layer = document.getElementById("overlay-layer");
+    layer.innerHTML = "";
+    const pageMeta = state.pages[state.currentPage - 1];
+    if (!pageMeta) return;
+
+    const img = document.getElementById("page-img");
+    const displayW = img.clientWidth || state.imgDisplayWidth;
+    const scale = displayW / pageMeta.width;
+
+    const pageFields = state.fields.filter(f => f.page === state.currentPage);
+    pageFields.forEach(f => {
+      const [x0, y0, x1, y1] = f.rect;
+      const st = getEffectiveStatus(f);
+      const box = document.createElement("div");
+      box.className = `field-box ${st}` + (state.selectedFieldId === f.id ? " active-box" : "") + (state.moveBoxMode ? " move-mode" : "");
+      box.style.left = `${x0 * scale}px`;
+      box.style.top = `${y0 * scale}px`;
+      box.style.width = `${Math.max(16, (x1 - x0) * scale)}px`;
+      box.style.height = `${Math.max(12, (y1 - y0) * scale)}px`;
+      box.title = state.moveBoxMode
+        ? `${f.label} — Drag box to move, or drag blue corner to resize`
+        : `${f.label}: ${f.issue_message || f.current_value || "Filled"}`;
+
+      if (state.moveBoxMode) {
+        box.onmousedown = (e) => {
+          e.stopPropagation();
+          const startX = e.clientX, startY = e.clientY;
+          const origRect = [...f.rect];
+          const origPt = [...f.insert_point];
+          const onMove = (me) => {
+            const dx = (me.clientX - startX) / scale;
+            const dy = (me.clientY - startY) / scale;
+            f.rect = [origRect[0] + dx, origRect[1] + dy, origRect[2] + dx, origRect[3] + dy];
+            f.insert_point = [origPt[0] + dx, origPt[1] + dy];
+            f.custom_moved = true;
+            box.style.left = `${f.rect[0] * scale}px`;
+            box.style.top = `${f.rect[1] * scale}px`;
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            renderOverlays();
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        };
+
+        const handle = document.createElement("div");
+        handle.className = "resize-handle";
+        handle.onmousedown = (e) => {
+          e.stopPropagation();
+          const startX = e.clientX, startY = e.clientY;
+          const origRect = [...f.rect];
+          const onMove = (me) => {
+            const dx = (me.clientX - startX) / scale;
+            const dy = (me.clientY - startY) / scale;
+            f.rect = [origRect[0], origRect[1], Math.max(origRect[0] + 18, origRect[2] + dx), Math.max(origRect[1] + 12, origRect[3] + dy)];
+            box.style.width = `${(f.rect[2] - f.rect[0]) * scale}px`;
+            box.style.height = `${(f.rect[3] - f.rect[1]) * scale}px`;
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            renderOverlays();
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        };
+        box.appendChild(handle);
+      }
+
+      box.onclick = (e) => {
+        if (state.clickMode || state.eraseMode || state.moveBoxMode) return;
+        e.stopPropagation();
+        state.selectedFieldId = f.id;
+        if (state.activeTab !== "all" && state.activeTab !== "page") {
+          const curSt = getEffectiveStatus(f);
+          if (
+            (state.activeTab === "issues" && !["missing", "error", "autofillable"].includes(curSt)) ||
+            (state.activeTab === "autofill" && !f.suggested_value)
+          ) {
+            setTab("page");
+          }
+        }
+        renderOverlays();
+        renderSidebar();
+        const cardEl = document.getElementById(`card-${f.id}`);
+        const inputEl = document.getElementById(`input-${f.id}`);
+        if (cardEl) cardEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        if (inputEl) inputEl.focus();
+      };
+      layer.appendChild(box);
+
+      const editedVal = state.edits[f.id];
+      if (!state.erased[f.id] && editedVal && editedVal.trim() !== "") {
+        const preview = document.createElement("div");
+        preview.className = "live-text-preview"
+          + ((f.replace_existing || f.current_value) ? " masked" : "")
+          + (state.textStyle === "blue" ? " blue-ink" : "");
+        preview.style.left = `${f.insert_point[0] * scale}px`;
+        preview.style.top = `${(f.insert_point[1] - f.font_size * 0.92) * scale}px`;
+        preview.style.fontSize = `${f.font_size * scale}px`;
+        preview.textContent = editedVal;
+        preview.title = "Drag to move this text anywhere on the page";
+        preview.onmousedown = (e) => {
+          if (state.eraseMode) return;
+          e.stopPropagation();
+          const startX = e.clientX, startY = e.clientY;
+          const origPt = [...f.insert_point];
+          const origRect = [...f.rect];
+          const moveBoxToo = !f.current_value && !f.replace_existing;
+          let dragged = false;
+          const onMove = (me) => {
+            const dx = (me.clientX - startX) / scale;
+            const dy = (me.clientY - startY) / scale;
+            if (Math.abs(me.clientX - startX) > 2 || Math.abs(me.clientY - startY) > 2) dragged = true;
+            f.insert_point = [Math.max(5, origPt[0] + dx), Math.max(10, origPt[1] + dy)];
+            f.custom_moved = true;
+            if (moveBoxToo) {
+              f.rect = [origRect[0] + dx, origRect[1] + dy, origRect[2] + dx, origRect[3] + dy];
+            }
+            preview.style.left = `${f.insert_point[0] * scale}px`;
+            preview.style.top = `${(f.insert_point[1] - f.font_size * 0.92) * scale}px`;
+          };
+          const onUp = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+            if (dragged) renderOverlays();
+          };
+          window.addEventListener("mousemove", onMove);
+          window.addEventListener("mouseup", onUp);
+        };
+        preview.onclick = (e) => e.stopPropagation();
+        layer.appendChild(preview);
+      }
+    });
+
+    // Freehand whiteout boxes on current page (draggable + resizable)
+    state.whiteouts.filter(w => w.page === state.currentPage).forEach(wo => {
+      const box = document.createElement("div");
+      box.className = "whiteout-box";
+      box.style.left = `${Math.min(wo.x0, wo.x1) * scale}px`;
+      box.style.top = `${Math.min(wo.y0, wo.y1) * scale}px`;
+      box.style.width = `${Math.abs(wo.x1 - wo.x0) * scale}px`;
+      box.style.height = `${Math.abs(wo.y1 - wo.y0) * scale}px`;
+      box.title = "Drag to move, drag corner to resize, or click to remove";
+      let dragged = false;
+      box.onmousedown = (e) => {
+        e.stopPropagation();
+        dragged = false;
+        const startX = e.clientX, startY = e.clientY;
+        const orig = { x0: wo.x0, y0: wo.y0, x1: wo.x1, y1: wo.y1 };
+        const onMove = (me) => {
+          const dx = (me.clientX - startX) / scale;
+          const dy = (me.clientY - startY) / scale;
+          if (Math.abs(me.clientX - startX) > 3 || Math.abs(me.clientY - startY) > 3) dragged = true;
+          wo.x0 = orig.x0 + dx; wo.y0 = orig.y0 + dy;
+          wo.x1 = orig.x1 + dx; wo.y1 = orig.y1 + dy;
+          box.style.left = `${Math.min(wo.x0, wo.x1) * scale}px`;
+          box.style.top = `${Math.min(wo.y0, wo.y1) * scale}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          if (!dragged) {
+            if (confirm("Remove this whiteout eraser?")) deleteWhiteout(wo.id);
+          } else if (state.activeTab === "manual") renderSidebar();
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      };
+      const handle = document.createElement("div");
+      handle.className = "resize-handle";
+      handle.onmousedown = (e) => {
+        e.stopPropagation();
+        const startX = e.clientX, startY = e.clientY;
+        const origX1 = wo.x1, origY1 = wo.y1;
+        const onMove = (me) => {
+          wo.x1 = Math.max(wo.x0 + 10, origX1 + (me.clientX - startX) / scale);
+          wo.y1 = Math.max(wo.y0 + 8, origY1 + (me.clientY - startY) / scale);
+          box.style.width = `${(wo.x1 - wo.x0) * scale}px`;
+          box.style.height = `${(wo.y1 - wo.y0) * scale}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          if (state.activeTab === "manual") renderSidebar();
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      };
+      box.appendChild(handle);
+      box.onclick = (e) => e.stopPropagation();
+      layer.appendChild(box);
+    });
+
+    state.manualAnnotations.filter(a => a.page === state.currentPage).forEach(ann => {
+      const el = document.createElement("div");
+      el.className = "manual-badge"
+        + (ann.maskBackground ? " masked" : "")
+        + (state.textStyle === "blue" ? " blue-ink" : "");
+      el.style.left = `${ann.x * scale}px`;
+      el.style.top = `${(ann.y - ann.fontSize * 0.92) * scale}px`;
+      el.style.fontSize = `${ann.fontSize * scale}px`;
+      el.textContent = ann.text;
+      el.title = "Drag to move, or click to edit/delete";
+      let dragged = false;
+      el.onmousedown = (e) => {
+        e.stopPropagation();
+        dragged = false;
+        const startX = e.clientX, startY = e.clientY;
+        const origX = ann.x, origY = ann.y;
+        const onMove = (me) => {
+          const dx = (me.clientX - startX) / scale;
+          const dy = (me.clientY - startY) / scale;
+          if (Math.abs(me.clientX - startX) > 3 || Math.abs(me.clientY - startY) > 3) dragged = true;
+          ann.x = Math.max(5, origX + dx);
+          ann.y = Math.max(10, origY + dy);
+          el.style.left = `${ann.x * scale}px`;
+          el.style.top = `${(ann.y - ann.fontSize * 0.92) * scale}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          if (!dragged) openEditManual(ann);
+          else if (state.activeTab === "manual") renderSidebar();
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      };
+      el.onclick = (e) => e.stopPropagation();
+      el.ondblclick = (e) => e.stopPropagation();
+      layer.appendChild(el);
+    });
+  }
+
+  function setTextStyle(val) {
+    state.textStyle = val === "blue" ? "blue" : "match";
+    renderOverlays();
+  }
+
+  function toggleClickMode() {
+    state.clickMode = !state.clickMode;
+    if (state.clickMode && state.eraseMode) toggleEraseMode();
+    if (state.clickMode && state.moveBoxMode) toggleMoveBoxMode();
+    const btn = document.getElementById("click-mode-btn");
+    btn.textContent = `+ Write Anywhere: ${state.clickMode ? "ON" : "OFF"}`;
+    btn.classList.toggle("active-toggle", state.clickMode);
+    document.getElementById("page-stage").classList.toggle("click-mode", state.clickMode);
+    updateHintText();
+  }
+
+  function toggleMoveBoxMode() {
+    state.moveBoxMode = !state.moveBoxMode;
+    if (state.moveBoxMode && state.eraseMode) toggleEraseMode();
+    if (state.moveBoxMode && state.clickMode) toggleClickMode();
+    const btn = document.getElementById("move-mode-btn");
+    btn.textContent = `Move Boxes: ${state.moveBoxMode ? "ON" : "OFF"}`;
+    btn.classList.toggle("move-toggle", state.moveBoxMode);
+    renderOverlays();
+    updateHintText();
+  }
+
+  function toggleEraseMode() {
+    state.eraseMode = !state.eraseMode;
+    if (state.eraseMode && state.clickMode) toggleClickMode();
+    if (state.eraseMode && state.moveBoxMode) toggleMoveBoxMode();
+    const btn = document.getElementById("erase-mode-btn");
+    btn.textContent = `Eraser / Whiteout: ${state.eraseMode ? "ON" : "OFF"}`;
+    btn.classList.toggle("erase-toggle", state.eraseMode);
+    document.getElementById("page-stage").classList.toggle("erase-mode", state.eraseMode);
+    updateHintText();
+  }
+
+  function updateHintText() {
+    const el = document.getElementById("click-hint");
+    if (state.eraseMode) el.textContent = "Eraser ON: Click & drag a box over any old text/cell to erase it!";
+    else if (state.moveBoxMode) el.textContent = "Move Boxes ON: Drag any field box to move it, or drag blue corner to resize!";
+    else if (state.clickMode) el.textContent = "Write Mode ON: Click anywhere on the page to place text!";
+    else el.textContent = "Drag any blue text to move it, or double-click anywhere to add text";
+  }
+
+  function handlePageClick(event) {
+    if (!state.clickMode || state.eraseMode) return;
+    openManualAtEvent(event);
+  }
+
+  function handlePageDblClick(event) {
+    if (state.eraseMode) return;
+    openManualAtEvent(event);
+  }
+
+  function handleStageMouseDown(event) {
+    if (!state.eraseMode) return;
+    event.preventDefault();
+    const img = document.getElementById("page-img");
+    const rect = img.getBoundingClientRect();
+    const pageMeta = state.pages[state.currentPage - 1];
+    if (!pageMeta) return;
+    const scale = rect.width / pageMeta.width;
+    const startX = (event.clientX - rect.left) / scale;
+    const startY = (event.clientY - rect.top) / scale;
+
+    const layer = document.getElementById("overlay-layer");
+    const draft = document.createElement("div");
+    draft.className = "whiteout-draft";
+    layer.appendChild(draft);
+
+    let curX = startX, curY = startY;
+    const onMove = (me) => {
+      curX = Math.max(0, Math.min(pageMeta.width, (me.clientX - rect.left) / scale));
+      curY = Math.max(0, Math.min(pageMeta.height, (me.clientY - rect.top) / scale));
+      draft.style.left = `${Math.min(startX, curX) * scale}px`;
+      draft.style.top = `${Math.min(startY, curY) * scale}px`;
+      draft.style.width = `${Math.abs(curX - startX) * scale}px`;
+      draft.style.height = `${Math.abs(curY - startY) * scale}px`;
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      draft.remove();
+      if (Math.abs(curX - startX) > 4 && Math.abs(curY - startY) > 4) {
+        state.whiteouts.push({
+          id: "w_" + Date.now(),
+          page: state.currentPage,
+          x0: Math.min(startX, curX),
+          y0: Math.min(startY, curY),
+          x1: Math.max(startX, curX),
+          y1: Math.max(startY, curY)
+        });
+        renderOverlays();
+        if (state.activeTab === "manual") renderSidebar();
+      }
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  function deleteWhiteout(id, event) {
+    if (event) event.stopPropagation();
+    state.whiteouts = state.whiteouts.filter(w => w.id !== id);
+    renderOverlays();
+    if (state.activeTab === "manual") renderSidebar();
+  }
+
+  function openManualAtEvent(event) {
+    const img = document.getElementById("page-img");
+    const rect = img.getBoundingClientRect();
+    const pageMeta = state.pages[state.currentPage - 1];
+    if (!pageMeta) return;
+
+    const scale = rect.width / pageMeta.width;
+    const pdfX = (event.clientX - rect.left) / scale;
+    const pdfY = (event.clientY - rect.top) / scale;
+
+    state.pendingClick = { page: state.currentPage, x: pdfX, y: pdfY, editId: null };
+    document.getElementById("manual-modal-title").innerHTML = `Add Text on Page <span id="manual-page-label">${state.currentPage}</span>`;
+    document.getElementById("manual-text-input").value = "";
+    document.getElementById("manual-font-size").value = 8;
+    document.getElementById("manual-mask").checked = false;
+    document.getElementById("manual-delete-btn").style.display = "none";
+    document.getElementById("manual-modal").classList.add("open");
+    setTimeout(() => document.getElementById("manual-text-input").focus(), 50);
+  }
+
+  function openEditManual(ann) {
+    state.pendingClick = { page: ann.page, x: ann.x, y: ann.y, editId: ann.id };
+    document.getElementById("manual-modal-title").innerHTML = `Edit Text on Page <span id="manual-page-label">${ann.page}</span>`;
+    document.getElementById("manual-text-input").value = ann.text;
+    document.getElementById("manual-font-size").value = ann.fontSize;
+    document.getElementById("manual-mask").checked = !!ann.maskBackground;
+    document.getElementById("manual-delete-btn").style.display = "inline-flex";
+    document.getElementById("manual-modal").classList.add("open");
+    setTimeout(() => document.getElementById("manual-text-input").focus(), 50);
+  }
+
+  function insertChip(val) {
+    const ta = document.getElementById("manual-text-input");
+    ta.value = val;
+    ta.focus();
+  }
+
+  document.getElementById("manual-text-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      saveManualAnnotation();
+    }
+  });
+
+  function saveManualAnnotation() {
+    const text = document.getElementById("manual-text-input").value.trim();
+    if (!state.pendingClick) {
+      closeModal("manual-modal");
+      return;
+    }
+    const fontSize = parseFloat(document.getElementById("manual-font-size").value) || 9;
+    const maskBackground = document.getElementById("manual-mask").checked;
+
+    if (state.pendingClick.editId) {
+      if (!text) {
+        deleteManual(state.pendingClick.editId);
+      } else {
+        const ann = state.manualAnnotations.find(a => a.id === state.pendingClick.editId);
+        if (ann) {
+          ann.text = text;
+          ann.fontSize = fontSize;
+          ann.maskBackground = maskBackground;
+        }
+      }
+    } else if (text) {
+      state.manualAnnotations.push({
+        id: "m_" + Date.now(),
+        page: state.pendingClick.page,
+        x: state.pendingClick.x,
+        y: state.pendingClick.y,
+        text,
+        fontSize,
+        maskBackground
+      });
+    }
+    closeModal("manual-modal");
+    renderOverlays();
+    if (state.activeTab === "manual") renderSidebar();
+  }
+
+  function deleteActiveManual() {
+    if (state.pendingClick && state.pendingClick.editId) deleteManual(state.pendingClick.editId);
+    closeModal("manual-modal");
+  }
+
+  function deleteManual(id, event) {
+    if (event) event.stopPropagation();
+    state.manualAnnotations = state.manualAnnotations.filter(a => a.id !== id);
+    renderOverlays();
+    if (state.activeTab === "manual") renderSidebar();
+  }
+
+  function openReportModal() {
+    const updatedFields = state.fields.map(f => ({ ...f, status: getEffectiveStatus(f) }));
+    document.getElementById("report-textarea").value =
+      StaticCISEngine.buildDiscrepancyMessage(state.masterProfile, updatedFields);
+    document.getElementById("report-modal").classList.add("open");
+  }
+
+  function copyReport() {
+    const ta = document.getElementById("report-textarea");
+    ta.select();
+    navigator.clipboard.writeText(ta.value);
+  }
+
+  function closeModal(id) {
+    document.getElementById(id).classList.remove("open");
+  }
+
+  async function downloadUpdatedPDF() {
+    if (!state.pdfBytes) return;
+    const fieldEdits = [];
+    state.fields.forEach(f => {
+      if (state.erased[f.id]) {
+        fieldEdits.push({
+          page: f.page,
+          value: "",
+          insert_point: f.insert_point,
+          rect: f.rect,
+          replace_existing: true,
+          erase: true,
+          font_size: f.font_size
+        });
+        return;
+      }
+      const val = state.edits[f.id];
+      if (val !== undefined && val.trim() !== "") {
+        fieldEdits.push({
+          page: f.page,
+          value: val.trim(),
+          insert_point: f.insert_point,
+          rect: f.rect,
+          replace_existing: Boolean(f.replace_existing || f.current_value),
+          custom_moved: Boolean(f.custom_moved),
+          font_size: f.font_size
+        });
+      }
+    });
+
+    try {
+      const outBytes = await StaticCISEngine.exportUpdatedPdfClient(
+        state.pdfBytes,
+        fieldEdits,
+        state.manualAnnotations,
+        state.whiteouts,
+        state.textStyle
+      );
+      const blob = new Blob([outBytes], { type: "application/pdf" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "Updated_" + state.filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      alert("Failed to export updated PDF: " + err.message);
+    }
+  }
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function truncate(str, n) {
+    return str.length > n ? str.slice(0, n - 1) + "…" : str;
+  }
+</script>
+</body>
+</html>

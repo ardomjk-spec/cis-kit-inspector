@@ -1,0 +1,1288 @@
+/**
+ * Client-Side CIS Kit PDF Parser, Cross-Page Validator, Auto-Filler & Exporter
+ * Runs 100% in the browser using PDF.js + pdf-lib (zero server required).
+ */
+
+(function (global) {
+  "use strict";
+
+  function norm(text) {
+    if (!text) return "";
+    return String(text)
+      .replace(/\u2019|\u2018/g, "'")
+      .replace(/\u201c|\u201d/g, '"')
+      .replace(/\u00a0/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function parseDate(val) {
+    const v = norm(val);
+    if (!v) return null;
+    const m = v.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})$/);
+    if (m) {
+      const d = parseInt(m[1], 10);
+      const mo = parseInt(m[2], 10) - 1;
+      let y = parseInt(m[3], 10);
+      if (y < 100) y += y > 50 ? 1900 : 2000;
+      const dt = new Date(y, mo, d);
+      if (dt.getFullYear() === y && dt.getMonth() === mo && dt.getDate() === d) return dt;
+    }
+    const months = { jan:0, feb:1, mar:2, apr:3, may:4, jun:5, jul:6, aug:7, sep:8, oct:9, nov:10, dec:11 };
+    const m2 = v.match(/^(\d{1,2})[-\/]([A-Za-z]{3})[-\/](\d{2,4})$/);
+    if (m2) {
+      const d = parseInt(m2[1], 10);
+      const mo = months[m2[2].toLowerCase()];
+      let y = parseInt(m2[3], 10);
+      if (y < 100) y += y > 50 ? 1900 : 2000;
+      if (mo !== undefined) return new Date(y, mo, d);
+    }
+    return null;
+  }
+
+  function similar(a, b) {
+    const s1 = norm(a).toUpperCase();
+    const s2 = norm(b).toUpperCase();
+    if (!s1 || !s2) return 0;
+    if (s1 === s2) return 1;
+    const len1 = s1.length, len2 = s2.length;
+    const dp = Array.from({ length: len1 + 1 }, () => new Array(len2 + 1).fill(0));
+    for (let i = 0; i <= len1; i++) dp[i][0] = i;
+    for (let j = 0; j <= len2; j++) dp[0][j] = j;
+    for (let i = 1; i <= len1; i++) {
+      for (let j = 1; j <= len2; j++) {
+        const cost = s1[i - 1] === s2[j - 1] ? 0 : 1;
+        dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      }
+    }
+    return 1 - dp[len1][len2] / Math.max(len1, len2);
+  }
+
+  function escapeRegExp(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function sanitizeWinAnsi(str) {
+    return String(str || "")
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201c\u201d]/g, '"')
+      .replace(/[\u2013\u2014]/g, "-")
+      .replace(/\u2026/g, "...")
+      .replace(/\u2713|\u2714/g, "YES")
+      .replace(/[^\x20-\x7E\n\r]/g, " ");
+  }
+
+  class StaticCISAnalyzer {
+    constructor(pdfDoc) {
+      this.pdfDoc = pdfDoc;
+      this.pageCount = pdfDoc.numPages;
+      this.wordsByPage = {};
+      this.linesByPage = {};
+      this.fullTextByPage = {};
+      this.pagesMeta = [];
+    }
+
+    async prepare() {
+      for (let p = 1; p <= this.pageCount; p++) {
+        const page = await this.pdfDoc.getPage(p);
+        const vp = page.getViewport({ scale: 1.0 });
+        this.pagesMeta.push({ page: p, width: vp.width, height: vp.height });
+
+        const tc = await page.getTextContent();
+        const words = [];
+        for (const item of tc.items) {
+          const str = item.str || "";
+          if (!str.trim()) continue;
+          const tx = item.transform[4];
+          const ty = item.transform[5];
+          const fh = Math.hypot(item.transform[2], item.transform[3]) || item.height || 9;
+          const totalW = Math.abs(item.width || 0);
+          const yBase = vp.height - ty;
+          const y0 = yBase - fh * 0.85;
+          const y1 = yBase + fh * 0.15;
+
+          const regex = /\S+/g;
+          let match;
+          const totalLen = Math.max(1, str.length);
+          while ((match = regex.exec(str)) !== null) {
+            const startRatio = match.index / totalLen;
+            const endRatio = (match.index + match[0].length) / totalLen;
+            const wx0 = tx + startRatio * totalW;
+            const wx1 = tx + endRatio * totalW;
+            words.push({
+              x0: wx0,
+              y0: y0,
+              x1: Math.max(wx0 + 1, wx1),
+              y1: y1,
+              text: match[0],
+            });
+          }
+        }
+        this.wordsByPage[p] = words;
+
+        // Group words into horizontal lines for phrase search
+        const sorted = [...words].sort((a, b) => (a.y0 - b.y0) || (a.x0 - b.x0));
+        const lines = [];
+        for (const w of sorted) {
+          let placed = false;
+          for (let i = lines.length - 1; i >= 0 && i >= lines.length - 8; i--) {
+            if (Math.abs(lines[i].yCenter - (w.y0 + w.y1) / 2) <= 4.0) {
+              lines[i].words.push(w);
+              placed = true;
+              break;
+            }
+          }
+          if (!placed) {
+            lines.push({ yCenter: (w.y0 + w.y1) / 2, words: [w] });
+          }
+        }
+        for (const ln of lines) {
+          ln.words.sort((a, b) => a.x0 - b.x0);
+        }
+        this.linesByPage[p] = lines;
+        this.fullTextByPage[p] = words.map((w) => w.text).join(" ");
+      }
+    }
+
+    findAnchor(pageNum, phrases, opts = {}) {
+      const occurrence = opts.occurrence ?? 0;
+      const yMin = opts.yMin ?? 0;
+      const yMax = opts.yMax ?? 900;
+      const lines = this.linesByPage[pageNum] || [];
+
+      for (const phrase of phrases) {
+        const target = norm(phrase).toLowerCase();
+        if (!target) continue;
+        const hits = [];
+
+        for (const ln of lines) {
+          const segs = [];
+          let full = "";
+          for (let i = 0; i < ln.words.length; i++) {
+            const w = ln.words[i];
+            const wNorm = norm(w.text).toLowerCase();
+            if (!wNorm) continue;
+            if (full.length > 0) full += " ";
+            const start = full.length;
+            full += wNorm;
+            segs.push({ start, end: full.length, word: w });
+          }
+          let pos = 0;
+          while ((pos = full.indexOf(target, pos)) !== -1) {
+            const matchEnd = pos + target.length;
+            const matchedWords = segs.filter((s) => s.end > pos && s.start < matchEnd).map((s) => s.word);
+            if (matchedWords.length > 0) {
+              const x0 = Math.min(...matchedWords.map((w) => w.x0));
+              const y0 = Math.min(...matchedWords.map((w) => w.y0));
+              const x1 = Math.max(...matchedWords.map((w) => w.x1));
+              const y1 = Math.max(...matchedWords.map((w) => w.y1));
+              if (y0 >= yMin && y0 <= yMax) {
+                hits.push({ x0, y0, x1, y1 });
+              }
+            }
+            pos += target.length;
+          }
+        }
+
+        hits.sort((a, b) => (Math.round(a.y0 * 10) - Math.round(b.y0 * 10)) || (a.x0 - b.x0));
+        if (hits.length > occurrence) {
+          return hits[occurrence];
+        }
+      }
+      return null;
+    }
+
+    textInRect(pageNum, rect, excludePhrases = null) {
+      const [rx0, ry0, rx1, ry1] = rect;
+      const words = this.wordsByPage[pageNum] || [];
+      const selected = [];
+      for (const w of words) {
+        const cx = (w.x0 + w.x1) / 2;
+        const cy = (w.y0 + w.y1) / 2;
+        if (cx >= rx0 && cx <= rx1 && cy >= ry0 && cy <= ry1) {
+          selected.push(w);
+        }
+      }
+      selected.sort((a, b) => (Math.round(a.y0 / 3.0) - Math.round(b.y0 / 3.0)) || (a.x0 - b.x0));
+      let raw = selected.map((w) => w.text).join(" ");
+      if (excludePhrases) {
+        for (const ex of excludePhrases) {
+          raw = raw.replace(new RegExp(escapeRegExp(ex), "ig"), " ");
+        }
+      }
+      return norm(raw);
+    }
+
+    rightOf(pageNum, phrases, opts = {}) {
+      const width = opts.width ?? 160;
+      const height = opts.height ?? 16;
+      const dx = opts.dx ?? 4;
+      const dy = opts.dy ?? -2;
+      const fallback = opts.fallback ?? [100, 100, 260, 116];
+      const anchor = this.findAnchor(pageNum, phrases, opts);
+      let rect;
+      if (!anchor) {
+        rect = fallback;
+      } else {
+        const x0 = anchor.x1 + dx;
+        const y0 = anchor.y0 + dy;
+        rect = [x0, y0, Math.min(570, x0 + width), y0 + height];
+      }
+      const val = this.textInRect(pageNum, rect, opts.excludePhrases);
+      const pt = [rect[0] + 2, rect[3] - 4];
+      return { val, rect, pt };
+    }
+
+    below(pageNum, phrases, opts = {}) {
+      const width = opts.width ?? 200;
+      const height = opts.height ?? 18;
+      const dx = opts.dx ?? 0;
+      const dy = opts.dy ?? 2;
+      const fallback = opts.fallback ?? [100, 100, 300, 118];
+      const anchor = this.findAnchor(pageNum, phrases, opts);
+      let rect;
+      if (!anchor) {
+        rect = fallback;
+      } else {
+        const x0 = anchor.x0 + dx;
+        const y0 = anchor.y1 + dy;
+        rect = [x0, y0, Math.min(570, x0 + width), y0 + height];
+      }
+      const val = this.textInRect(pageNum, rect, opts.excludePhrases);
+      const pt = [rect[0] + 2, rect[3] - 4];
+      return { val, rect, pt };
+    }
+
+    detectIsArdomKit() {
+      if (this.pageCount < 1) return false;
+      const t = norm(this.fullTextByPage[1] || "").toUpperCase();
+      return t.includes("ARDOM") || t.includes("CANDIDATE INFORMATION SHEET");
+    }
+
+    analyze() {
+      const isArdom = this.detectIsArdomKit();
+      if (!isArdom) {
+        return {
+          is_ardom_template: false,
+          page_count: this.pageCount,
+          pages: this.pagesMeta,
+          master_profile: {},
+          fields: [],
+          stats: { total: 0, filled: 0, missing: 0, errors: 0, autofillable: 0, employer: 0 },
+          discrepancy_message:
+            "This PDF does not appear to match the Ardom Towergen CIS template. You can still double-click anywhere on any page to add text and export.",
+        };
+      }
+
+      const fields = [];
+      const raw = {};
+
+      const addField = (id, page, section, label, category, val, rect, pt, fontSize = 8.0) => {
+        let cleanVal = norm(val);
+        if ([":-", ":", "-", "................", "……………………"].includes(cleanVal)) cleanVal = "";
+        raw[id] = cleanVal;
+        const status = category === "employer" && !cleanVal ? "employer" : cleanVal ? "filled" : "missing";
+        const f = {
+          id,
+          page,
+          section,
+          label,
+          category,
+          current_value: cleanVal,
+          status,
+          issue_message:
+            status !== "missing"
+              ? ""
+              : category === "mandatory"
+              ? "Not filled by candidate"
+              : "Optional / conditional field blank",
+          suggested_value: "",
+          insert_point: pt,
+          rect,
+          replace_existing: false,
+          font_size: fontSize,
+        };
+        fields.push(f);
+        return f;
+      };
+
+      // =====================================================================
+      // PAGE 1
+      // =====================================================================
+      if (this.pageCount >= 1) {
+        let o;
+        o = this.rightOf(1, ["Name: (in Block Letters) :-", "Name: (in Block Letters)"], { width: 220, height: 16, fallback: [180, 175, 400, 191] });
+        addField("p1_name", 1, "Personal Info", "Candidate Name (Block Letters)", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.below(1, ["Gender:"], { width: 120, height: 20, dx: 20, dy: 4, fallback: [60, 205, 180, 225] });
+        addField("p1_gender", 1, "Personal Info", "Gender", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Known by another name?"], { width: 80, height: 16, fallback: [390, 200, 470, 218] });
+        addField("p1_known_other", 1, "Personal Info", "Known by another name?", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Father's Name"], { width: 190, height: 15, fallback: [110, 232, 300, 247] });
+        addField("p1_father_name", 1, "Personal Info", "Father's Name", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Mother's Name"], { width: 180, height: 15, fallback: [365, 232, 545, 247] });
+        addField("p1_mother_name", 1, "Personal Info", "Mother's Name", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Date of Birth: (DD-MMM-YY)", "Date of Birth:"], { width: 140, height: 15, yMax: 280, fallback: [165, 247, 300, 262] });
+        addField("p1_dob", 1, "Personal Info", "Date of Birth", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Place of birth:"], { width: 150, height: 15, fallback: [365, 247, 515, 262] });
+        addField("p1_pob", 1, "Personal Info", "Place of Birth", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Domicile State:"], { width: 170, height: 15, fallback: [110, 262, 280, 277] });
+        addField("p1_domicile", 1, "Personal Info", "Domicile State", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Nationality:"], { width: 140, height: 15, fallback: [355, 262, 495, 277] });
+        addField("p1_nationality", 1, "Personal Info", "Nationality", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.below(1, ["Residence No/ Emergency Contact No:"], { width: 160, height: 18, dy: 2, fallback: [48, 290, 208, 308] });
+        addField("p1_emergency_no", 1, "Personal Info", "Residence / Emergency Contact No", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.below(1, ["Email Id:"], { width: 220, height: 18, dy: 2, yMax: 320, fallback: [305, 290, 525, 308] });
+        addField("p1_email", 1, "Personal Info", "Email ID", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Mobile No. +91-"], { width: 140, height: 16, fallback: [120, 308, 260, 324] });
+        addField("p1_mobile", 1, "Personal Info", "Mobile No.", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Blood Group:"], { width: 80, height: 16, dx: -2, fallback: [355, 308, 435, 324] });
+        addField("p1_blood_group", 1, "Personal Info", "Blood Group", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Passport No:"], { width: 150, height: 15, fallback: [105, 324, 255, 339] });
+        addField("p1_passport", 1, "Personal Info", "Passport No (NA if none)", "conditional", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["PAN No.:"], { width: 150, height: 15, fallback: [350, 324, 500, 339] });
+        addField("p1_pan", 1, "Personal Info", "PAN No.", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Previous UAN No.:"], { width: 130, height: 15, fallback: [125, 339, 255, 354] });
+        addField("p1_prev_uan", 1, "Personal Info", "Previous UAN No. (NA if none)", "conditional", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Previous ESI (IP Number):"], { width: 120, height: 15, fallback: [410, 339, 530, 354] });
+        addField("p1_prev_esi", 1, "Personal Info", "Previous ESI (IP Number)", "conditional", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Marital status:"], { width: 80, height: 15, fallback: [105, 354, 185, 369] });
+        o.val = o.val.replace(/^-+\s*/, "");
+        addField("p1_marital", 1, "Personal Info", "Marital Status", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Date of marriage:"], { width: 70, height: 15, fallback: [260, 354, 330, 369] });
+        o.val = o.val.replace(/^-+$/, "").trim();
+        addField("p1_marriage_date", 1, "Personal Info", "Date of Marriage (if Married)", "optional", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Name of Spouse, if Married:"], { width: 140, height: 15, fallback: [430, 354, 560, 369] });
+        o.val = o.val.replace(/^-+$/, "").trim();
+        addField("p1_spouse_name", 1, "Personal Info", "Name of Spouse (if Married)", "optional", o.val, o.rect, o.pt);
+
+        // Current Address
+        o = this.rightOf(1, ["Current Address:", "Current Address"], { width: 340, height: 14, dy: -1, fallback: [115, 379, 455, 393] });
+        addField("p1_curr_addr", 1, "Current Address", "Current Address", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["City:", "City"], { width: 120, height: 13, occurrence: 0, yMin: 380, yMax: 420, fallback: [65, 392, 185, 405] });
+        addField("p1_curr_city", 1, "Current Address", "Current City", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["State:"], { width: 160, height: 13, occurrence: 0, yMin: 380, yMax: 420, fallback: [245, 392, 405, 405] });
+        addField("p1_curr_state", 1, "Current Address", "Current State", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Pin:"], { width: 100, height: 14, occurrence: 0, yMin: 395, yMax: 430, fallback: [65, 405, 165, 419] });
+        addField("p1_curr_pin", 1, "Current Address", "Current Pin Code", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Nearest Landmark:"], { width: 180, height: 18, occurrence: 0, yMin: 395, yMax: 440, fallback: [295, 405, 475, 423] });
+        addField("p1_curr_landmark", 1, "Current Address", "Current Nearest Landmark", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Contact Person at the address if any:"], { width: 180, height: 15, fallback: [195, 428, 375, 443] });
+        addField("p1_curr_contact", 1, "Current Address", "Current Contact Person", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Relationship with contact person:"], { width: 160, height: 15, occurrence: 0, yMin: 430, yMax: 470, fallback: [180, 443, 340, 458] });
+        addField("p1_curr_rel", 1, "Current Address", "Relationship with Current Contact", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Mobile No.", "Mobile No"], { width: 140, height: 15, occurrence: 0, yMin: 455, yMax: 485, fallback: [340, 458, 480, 473] });
+        addField("p1_curr_mobile", 1, "Current Address", "Current Contact Mobile", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.below(1, ["Nature of Location:"], { width: 140, height: 15, dy: 2, fallback: [48, 485, 188, 500] });
+        addField("p1_curr_nature", 1, "Current Address", "Current Location Nature (Owned/Rented)", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["conducting the verification, if any:"], { width: 120, height: 16, occurrence: 0, yMin: 475, yMax: 515, fallback: [425, 482, 545, 498] });
+        addField("p1_curr_time", 1, "Current Address", "Current Preferred Verification Time", "optional", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Residing Since:"], { width: 140, height: 15, fallback: [110, 502, 250, 517] });
+        addField("p1_residing_since", 1, "Current Address", "Residing Since", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Residing till:"], { width: 140, height: 15, fallback: [355, 502, 495, 517] });
+        addField("p1_residing_till", 1, "Current Address", "Residing Till", "conditional", o.val, o.rect, o.pt);
+
+        // Permanent Address
+        o = this.rightOf(1, ["Permanent Address:"], { width: 340, height: 14, dy: -1, yMin: 520, fallback: [120, 535, 460, 549] });
+        addField("p1_perm_addr", 1, "Permanent Address", "Permanent Address", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["City:", "City"], { width: 120, height: 13, occurrence: 0, yMin: 540, yMax: 575, fallback: [65, 548, 185, 561] });
+        addField("p1_perm_city", 1, "Permanent Address", "Permanent City", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["State:"], { width: 160, height: 13, occurrence: 0, yMin: 540, yMax: 575, fallback: [245, 548, 405, 561] });
+        addField("p1_perm_state", 1, "Permanent Address", "Permanent State", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Pin:"], { width: 100, height: 14, occurrence: 0, yMin: 555, yMax: 590, fallback: [65, 561, 165, 575] });
+        addField("p1_perm_pin", 1, "Permanent Address", "Permanent Pin Code", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Nearest Landmark:"], { width: 180, height: 16, occurrence: 0, yMin: 555, yMax: 590, fallback: [295, 561, 475, 577] });
+        addField("p1_perm_landmark", 1, "Permanent Address", "Permanent Nearest Landmark", "conditional", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Name of the contact person at the address:"], { width: 180, height: 15, fallback: [215, 588, 395, 603] });
+        addField("p1_perm_contact", 1, "Permanent Address", "Permanent Contact Person", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Relationship with contact person:"], { width: 160, height: 15, occurrence: 0, yMin: 595, yMax: 635, fallback: [180, 605, 340, 620] });
+        addField("p1_perm_rel", 1, "Permanent Address", "Relationship with Permanent Contact", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(1, ["Mobile No.", "Mobile No"], { width: 140, height: 15, occurrence: 0, yMin: 615, yMax: 650, fallback: [340, 621, 480, 636] });
+        addField("p1_perm_mobile", 1, "Permanent Address", "Permanent Contact Mobile", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.below(1, ["Is it Rented/Owned/Others:"], { width: 140, height: 15, dy: 2, fallback: [48, 646, 188, 661] });
+        addField("p1_perm_nature", 1, "Permanent Address", "Permanent Location Nature", "mandatory", o.val, o.rect, o.pt);
+
+        const stayRect = [302, 668, 535, 710];
+        let stayVal = this.textInRect(1, stayRect);
+        stayVal = norm(stayVal.replace(/\b(I|II|Iii|iii|to)\b/g, " ").replace(/[.…]+/g, " "));
+        addField("p1_perm_stay", 1, "Permanent Address", "Period of stay at Permanent Address (or NA)", "mandatory", stayVal, stayRect, [315, 682]);
+      }
+
+      // =====================================================================
+      // PAGE 2
+      // =====================================================================
+      if (this.pageCount >= 2) {
+        const f1Name = this.textInRect(2, [72, 102, 222, 124]);
+        const f1Dob = this.textInRect(2, [360, 102, 446, 124]);
+        const f1Occ = this.textInRect(2, [446, 102, 548, 124]);
+        addField("p2_fam1_name", 2, "Family Details", "Family Member 1 Name", "mandatory", f1Name, [72, 104, 220, 122], [75, 118]);
+        addField("p2_fam1_dob", 2, "Family Details", "Family Member 1 DOB", "mandatory", f1Dob, [360, 104, 445, 122], [362, 118]);
+        addField("p2_fam1_occ", 2, "Family Details", "Family Member 1 Occupation", "mandatory", f1Occ, [446, 104, 545, 122], [449, 118]);
+
+        const f2Name = this.textInRect(2, [72, 124, 222, 145]);
+        const f2Age = this.textInRect(2, [282, 124, 315, 145]);
+        const f2Dob = this.textInRect(2, [360, 124, 446, 145]);
+        const f2Occ = this.textInRect(2, [446, 124, 548, 145]);
+        const f3Name = this.textInRect(2, [72, 145, 222, 165]);
+        const f3Age = this.textInRect(2, [282, 145, 315, 165]);
+
+        addField("p2_fam2_name", 2, "Family Details", "Family Member 2 Name", "conditional", f2Name, [72, 125, 220, 143], [75, 139]);
+        const fam2AgeFr = addField("p2_fam2_age", 2, "Family Details", "Family Member 2 Age", f2Name ? "mandatory" : "optional", f2Age, [282, 125, 315, 143], [285, 139]);
+        if (f2Name && !f2Age && f3Age && !f3Name) {
+          fam2AgeFr.status = "error";
+          fam2AgeFr.issue_message = `Age '${f3Age}' appears shifted down into Row 3 instead of Row 2`;
+          fam2AgeFr.suggested_value = f3Age;
+        }
+        addField("p2_fam2_dob", 2, "Family Details", "Family Member 2 DOB", f2Name ? "mandatory" : "optional", f2Dob, [360, 125, 445, 143], [362, 139]);
+        addField("p2_fam2_occ", 2, "Family Details", "Family Member 2 Occupation", f2Name ? "mandatory" : "optional", f2Occ, [446, 125, 545, 143], [449, 139]);
+        if (f3Age && !f3Name) {
+          const f3AgeFr = addField("p2_fam3_stray_age", 2, "Family Details", "Row 3 Shifted Age (Erase)", "mandatory", f3Age, [282, 145, 315, 165], [285, 159]);
+          f3AgeFr.status = "error";
+          f3AgeFr.issue_message = `Shifted age '${f3Age}' in Row 3 — click Erase to remove`;
+          f3AgeFr.replace_existing = true;
+        }
+
+        const e1School = this.textInRect(2, [45, 320, 145, 365]);
+        const e1Univ = this.textInRect(2, [145, 320, 238, 365]);
+        const e1Deg = this.textInRect(2, [238, 320, 310, 365]);
+        addField("p2_edu1_school", 2, "Education", "Education Row 1 School/College", "mandatory", e1School, [45, 322, 145, 362], [48, 342]);
+        addField("p2_edu1_univ", 2, "Education", "Education Row 1 University Name", "mandatory", e1Univ, [145, 322, 238, 362], [148, 342]);
+        const e1DegFr = addField("p2_edu1_deg", 2, "Education", "Education Row 1 Degree & Full/Part Time", "mandatory", e1Deg, [238, 322, 310, 362], [240, 342]);
+        if (e1Deg && !e1Deg.toUpperCase().includes("FULL") && !e1Deg.toUpperCase().includes("PART")) {
+          e1DegFr.status = "error";
+          e1DegFr.issue_message = "Full Time / Part Time not specified";
+          e1DegFr.suggested_value = `${e1Deg} (FULL TIME)`;
+          e1DegFr.replace_existing = true;
+        }
+
+        const e2School = this.textInRect(2, [45, 365, 145, 405]);
+        const e2Univ = this.textInRect(2, [145, 365, 238, 405]);
+        const e2Deg = this.textInRect(2, [238, 365, 310, 405]);
+        const e2From = this.textInRect(2, [310, 365, 355, 405]);
+        const e2To = this.textInRect(2, [355, 365, 398, 405]);
+
+        addField("p2_edu2_school", 2, "Education", "Education Row 2 School/College", "conditional", e2School, [45, 367, 145, 403], [48, 385]);
+        addField("p2_edu2_univ", 2, "Education", "Education Row 2 University Name", e2School ? "mandatory" : "optional", e2Univ, [145, 367, 238, 403], [148, 385]);
+        const e2DegFr = addField("p2_edu2_deg", 2, "Education", "Education Row 2 Degree & Full/Part Time", e2School ? "mandatory" : "optional", e2Deg, [238, 367, 310, 403], [240, 385]);
+        if (e2Deg && !e2Deg.toUpperCase().includes("FULL") && !e2Deg.toUpperCase().includes("PART")) {
+          e2DegFr.status = "error";
+          e2DegFr.issue_message = "Full Time / Part Time not specified";
+          e2DegFr.suggested_value = `${e2Deg} (FULL TIME)`;
+          e2DegFr.replace_existing = true;
+        }
+
+        const e2DatesFr = addField(
+          "p2_edu2_dates",
+          2,
+          "Education",
+          "Education Row 2 Dates Attended (From - To)",
+          e2School ? "mandatory" : "optional",
+          e2From || e2To ? `${e2From} to ${e2To}`.trim() : "",
+          [310, 367, 398, 403],
+          [312, 385]
+        );
+        if (e2From && e2To && e2From === e2To) {
+          e2DatesFr.status = "error";
+          e2DatesFr.issue_message = `From and To dates are identical (${e2From}); verify actual course duration`;
+        }
+
+        const e3School = this.textInRect(2, [45, 405, 145, 445]);
+        const e3Year = this.textInRect(2, [455, 405, 510, 445]);
+        if (e3Year && !e3School) {
+          fields.push({
+            id: "p2_edu3_stray",
+            page: 2,
+            section: "Education",
+            label: "Education Row 3 Stray Entry",
+            category: "mandatory",
+            current_value: e3Year,
+            status: "error",
+            issue_message: `Stray year '${e3Year}' in Row 3 with no qualification details`,
+            suggested_value: "",
+            insert_point: [458, 422],
+            rect: [455, 407, 508, 443],
+            replace_existing: true,
+            font_size: 8.0,
+          });
+        }
+      }
+
+      // =====================================================================
+      // PAGE 3
+      // =====================================================================
+      if (this.pageCount >= 3) {
+        let o = this.below(3, ["Employer name:"], { width: 180, height: 16, occurrence: 0, yMax: 260, fallback: [48, 108, 228, 124] });
+        const hasEmp1 = Boolean(o.val);
+        addField("p3_emp1_name", 3, "Employment Record 1", "Employer Name", "conditional", o.val, o.rect, o.pt);
+
+        if (hasEmp1) {
+          o = this.below(3, ["Employee ID"], { width: 100, height: 16, occurrence: 0, yMax: 140, fallback: [260, 108, 360, 124] });
+          addField("p3_emp1_id", 3, "Employment Record 1", "Employee ID", "conditional", o.val, o.rect, o.pt);
+
+          o = this.below(3, ["From (mm/yy)"], { width: 90, height: 16, occurrence: 0, yMax: 140, fallback: [360, 108, 450, 124] });
+          addField("p3_emp1_from", 3, "Employment Record 1", "From (mm/yy)", "mandatory", o.val, o.rect, o.pt);
+
+          o = this.below(3, ["To (mm/yy)"], { width: 90, height: 16, occurrence: 0, yMax: 140, fallback: [455, 108, 545, 124] });
+          addField("p3_emp1_to", 3, "Employment Record 1", "To (mm/yy)", "mandatory", o.val, o.rect, o.pt);
+
+          o = this.rightOf(3, ["Phone Number"], { width: 100, height: 15, occurrence: 0, yMin: 110, yMax: 170, fallback: [455, 130, 550, 145] });
+          addField("p3_emp1_phone", 3, "Employment Record 1", "Employer Phone Number", "mandatory", o.val, o.rect, o.pt);
+
+          o = this.rightOf(3, ["Postal Code:"], { width: 100, height: 14, occurrence: 0, yMin: 135, yMax: 175, fallback: [480, 148, 555, 162] });
+          addField("p3_emp1_postal", 3, "Employment Record 1", "Employer Postal Code", "mandatory", o.val, o.rect, o.pt);
+
+          o = this.below(3, ["Supervisor Name & Title"], { width: 230, height: 16, occurrence: 0, yMin: 200, yMax: 255, fallback: [48, 232, 278, 248] });
+          addField("p3_emp1_sup_name", 3, "Employment Record 1", "Supervisor Name & Title", "mandatory", o.val, o.rect, o.pt);
+
+          o = this.below(3, ["HR Manager Name"], { width: 180, height: 16, occurrence: 0, yMin: 200, yMax: 255, fallback: [360, 232, 540, 248] });
+          addField("p3_emp1_hr_name", 3, "Employment Record 1", "HR Manager Name", "mandatory", o.val, o.rect, o.pt);
+
+          o = this.below(3, ["Supervisor's Phone Number"], { width: 230, height: 16, occurrence: 0, yMin: 235, yMax: 285, fallback: [48, 263, 278, 279] });
+          addField("p3_emp1_sup_phone", 3, "Employment Record 1", "Supervisor's Phone Number", "mandatory", o.val, o.rect, o.pt);
+
+          o = this.below(3, ["HR Manager Phone Number"], { width: 180, height: 16, occurrence: 0, yMin: 235, yMax: 285, fallback: [360, 263, 540, 279] });
+          addField("p3_emp1_hr_phone", 3, "Employment Record 1", "HR Manager Phone Number", "mandatory", o.val, o.rect, o.pt);
+        }
+
+        o = this.below(3, ["Employer name:"], { width: 180, height: 16, occurrence: 0, yMin: 290, yMax: 370, fallback: [48, 330, 228, 346] });
+        addField("p3_emp2_name", 3, "Employment Record 2", "Employer 2 Name (Optional)", "optional", o.val, o.rect, o.pt);
+
+        o = this.rightOf(3, ["Physical Disability Y/N):"], { width: 80, height: 14, fallback: [150, 528, 230, 542] });
+        addField("p3_med_disab", 3, "Medical History", "Physical Disability (Y/N)", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(3, ["Major surgery undergone, if any:"], { width: 200, height: 14, fallback: [180, 544, 380, 558] });
+        addField("p3_med_surgery", 3, "Medical History", "Major Surgery Undergone", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(3, ["Major illness suffered in the past 3 years, if any:"], { width: 200, height: 14, fallback: [240, 560, 440, 574] });
+        addField("p3_med_illness", 3, "Medical History", "Major Illness in Past 3 Years", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(3, ["Name:"], { width: 180, height: 14, occurrence: 0, yMin: 590, yMax: 630, fallback: [85, 600, 265, 614] });
+        addField("p3_rel_ardom", 3, "Relatives at Ardom", "Relative working at Ardom (NA if none)", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(3, ["Relationship:"], { width: 180, height: 14, occurrence: 0, yMin: 605, yMax: 645, fallback: [110, 614, 280, 628] });
+        addField("p3_rel_ardom_rel", 3, "Relatives at Ardom", "Relative Relationship", "optional", o.val, o.rect, o.pt);
+
+        addField("p3_hindi_speak", 3, "Languages", "Hindi - Speak (Y/N)", "mandatory", this.textInRect(3, [415, 685, 545, 712]), [415, 688, 545, 708], [422, 704]);
+        addField("p3_lang3_name", 3, "Languages", "Language 3 Name (Optional)", "optional", this.textInRect(3, [88, 725, 160, 745]).replace(/3_+/g, ""), [88, 726, 160, 743], [90, 740]);
+        addField("p3_lang4_name", 3, "Languages", "Language 4 Name (Optional)", "optional", this.textInRect(3, [88, 745, 160, 765]).replace(/4_+/g, ""), [88, 746, 160, 763], [90, 760]);
+      }
+
+      // =====================================================================
+      // PAGE 4
+      // =====================================================================
+      if (this.pageCount >= 4) {
+        addField("p4_ref1_name", 4, "References", "Reference 1 - Name", "mandatory", this.textInRect(4, [185, 70, 365, 95]), [188, 72, 360, 92], [192, 86]);
+        addField("p4_ref1_comp", 4, "References", "Reference 1 - Company/College", "mandatory", this.textInRect(4, [185, 95, 365, 125]), [188, 98, 360, 122], [192, 114]);
+        addField("p4_ref1_desig", 4, "References", "Reference 1 - Designation", "mandatory", this.textInRect(4, [185, 125, 365, 155]), [188, 128, 360, 152], [192, 144]);
+        addField("p4_ref1_email", 4, "References", "Reference 1 - Email ID", "mandatory", this.textInRect(4, [185, 155, 365, 185]), [188, 158, 360, 182], [192, 174]);
+        addField("p4_ref1_mob", 4, "References", "Reference 1 - Mobile No.", "mandatory", this.textInRect(4, [185, 185, 365, 218]), [188, 188, 360, 214], [192, 204]);
+
+        addField("p4_ref2_name", 4, "References", "Reference 2 - Name", "mandatory", this.textInRect(4, [365, 70, 548, 95]), [370, 72, 545, 92], [374, 86]);
+        addField("p4_ref2_comp", 4, "References", "Reference 2 - Company/College", "mandatory", this.textInRect(4, [365, 95, 548, 125]), [370, 98, 545, 122], [374, 114]);
+        addField("p4_ref2_desig", 4, "References", "Reference 2 - Designation", "mandatory", this.textInRect(4, [365, 125, 548, 155]), [370, 128, 545, 152], [374, 144]);
+        addField("p4_ref2_email", 4, "References", "Reference 2 - Email ID", "mandatory", this.textInRect(4, [365, 155, 548, 185]), [370, 158, 545, 182], [374, 174]);
+        addField("p4_ref2_mob", 4, "References", "Reference 2 - Mobile No.", "mandatory", this.textInRect(4, [365, 185, 548, 218]), [370, 188, 545, 214], [374, 204]);
+
+        let o = this.below(4, ["Achievements or initiatives:"], { width: 480, height: 20, dy: 2, fallback: [48, 275, 528, 295] });
+        addField("p4_achievements", 4, "Personal Profile (Optional)", "Achievements or Initiatives", "optional", o.val, o.rect, o.pt);
+
+        o = this.below(4, ["Hobbies:"], { width: 480, height: 20, dy: 2, fallback: [48, 310, 528, 330] });
+        addField("p4_hobbies", 4, "Personal Profile (Optional)", "Hobbies", "optional", o.val, o.rect, o.pt);
+
+        o = this.below(4, ["Strengths:"], { width: 480, height: 20, dy: 2, fallback: [48, 345, 528, 365] });
+        addField("p4_strengths", 4, "Personal Profile (Optional)", "Strengths", "optional", o.val, o.rect, o.pt);
+
+        o = this.below(4, ["Weakness:"], { width: 480, height: 20, dy: 2, fallback: [48, 378, 528, 398] });
+        addField("p4_weakness", 4, "Personal Profile (Optional)", "Weakness", "optional", o.val, o.rect, o.pt);
+
+        o = this.below(4, ["dd / mm / yyyy"], { width: 120, height: 20, dy: 4, fallback: [455, 558, 545, 578] });
+        addField("p4_date", 4, "Authorization", "Authorization Date", "mandatory", o.val, o.rect, o.pt);
+      }
+
+      // =====================================================================
+      // PAGE 5
+      // =====================================================================
+      if (this.pageCount >= 5) {
+        let o = this.rightOf(5, ["Date"], { width: 120, height: 16, yMax: 70, fallback: [440, 35, 545, 51] });
+        o.val = o.val.replace(/[.…]+/g, "").replace(/\bDate\b/gi, "").trim();
+        addField("p5_date_top", 5, "Bank & Joining Declaration", "Declaration Date", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(5, ["confirm that I"], { width: 180, height: 16, fallback: [125, 168, 305, 184] });
+        o.val = o.val.replace(/\(name\)|_/gi, "").replace(/^I\s+/i, "").trim();
+        addField("p5_name", 5, "Bank & Joining Declaration", "Candidate Name", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(5, ["with effect from."], { width: 90, height: 16, fallback: [175, 184, 265, 200] });
+        o.val = o.val.replace(/\(Date\)\.?|_/gi, "").trim();
+        addField("p5_doj", 5, "Bank & Joining Declaration", "Date of Joining", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(5, ["Account Number:"], { width: 150, height: 16, fallback: [115, 224, 265, 240] });
+        o.val = o.val.replace(/_/g, "").replace(/^-+/, "").trim();
+        addField("p5_bank_ac", 5, "Bank & Joining Declaration", "Bank Account Number", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(5, ["IFSC Code:"], { width: 130, height: 16, fallback: [325, 224, 455, 240] });
+        o.val = o.val.replace(/_/g, "").replace(/^-+/, "").trim();
+        addField("p5_ifsc", 5, "Bank & Joining Declaration", "IFSC Code", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(5, ["Bank:"], { width: 150, height: 16, yMin: 240, yMax: 275, fallback: [75, 248, 225, 264] });
+        o.val = o.val.replace(/_/g, "").trim();
+        addField("p5_bank_name", 5, "Bank & Joining Declaration", "Bank Name", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(5, ["CUG Mobile No. (Issued by Ardom):"], { width: 180, height: 15, fallback: [220, 400, 420, 415] });
+        addField("p5_asset_cug", 5, "Assets Issued", "1. CUG Mobile No. (Employer/NA)", "employer", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(5, ["Laptop Model/Sl. No."], { width: 180, height: 15, dx: 8, fallback: [170, 420, 390, 435] });
+        addField("p5_asset_laptop", 5, "Assets Issued", "2. Laptop Model/Sl. No. (Employer/NA)", "employer", o.val.replace(/^No\.?|_+/gi, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(5, ["Tool Kit"], { width: 200, height: 15, yMin: 425, yMax: 470, fallback: [115, 440, 340, 455] });
+        addField("p5_asset_toolkit", 5, "Assets Issued", "3. Tool Kit (Employer/NA)", "employer", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(5, ["Other Assets (if Any)"], { width: 200, height: 15, fallback: [165, 460, 385, 475] });
+        addField("p5_asset_other", 5, "Assets Issued", "4. Other Assets (Employer/NA)", "employer", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(5, ["Name:"], { width: 220, height: 16, occurrence: 0, yMin: 650, yMax: 720, fallback: [105, 675, 325, 691] });
+        addField("p5_sig_name", 5, "Bank & Joining Declaration", "Signatory Name", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.below(5, ["Current Address:"], { width: 300, height: 18, dy: 2, yMin: 680, fallback: [105, 710, 405, 728] });
+        addField("p5_addr", 5, "Bank & Joining Declaration", "Current Address", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(5, ["Mobile No."], { width: 180, height: 16, occurrence: 0, yMin: 720, yMax: 780, fallback: [105, 745, 285, 761] });
+        addField("p5_mobile", 5, "Bank & Joining Declaration", "Mobile No.", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+      }
+
+      // =====================================================================
+      // PAGE 6: ESIC Form-1
+      // =====================================================================
+      if (this.pageCount >= 6) {
+        addField("p6_name", 6, "ESIC Form-1", "Insured Person Name (Field 2)", "mandatory", this.textInRect(6, [130, 142, 315, 165]), [132, 146, 312, 163], [135, 159]);
+        addField("p6_father", 6, "ESIC Form-1", "Father's/Husband's Name (Field 3)", "mandatory", this.textInRect(6, [130, 165, 315, 188]), [132, 168, 312, 185], [135, 181]);
+        addField("p6_dob", 6, "ESIC Form-1", "Date of Birth (Field 4)", "mandatory", this.textInRect(6, [45, 210, 130, 228]), [47, 211, 128, 226], [49, 223]);
+        addField("p6_pres_addr", 6, "ESIC Form-1", "Present Address (Field 7)", "mandatory", this.textInRect(6, [43, 268, 190, 286]), [43, 268, 190, 286], [45, 282]);
+        addField("p6_perm_addr", 6, "ESIC Form-1", "Permanent Address (Field 8)", "mandatory", this.textInRect(6, [192, 268, 336, 286]), [192, 268, 336, 286], [194, 282]);
+
+        const ipEmail = this.textInRect(6, [108, 303, 190, 321]);
+        const ipFr = addField("p6_ip_email", 6, "ESIC Form-1", "Insured Person Phone/Email (Sec A)", "mandatory", ipEmail, [108, 303, 190, 321], [110, 317], 7.0);
+        const valBEmail = this.textInRect(6, [405, 318, 560, 340]);
+        if (valBEmail.includes("@") && !ipEmail) {
+          ipFr.status = "error";
+          ipFr.issue_message = `Email '${valBEmail}' was mistakenly placed in Employer Sec B (12c) instead of Sec A`;
+          ipFr.suggested_value = valBEmail;
+        }
+        if (valBEmail) {
+          const bEmailFr = addField("p6_secb_email", 6, "ESIC Form-1", "Sec B (12c) Employer Email", "employer", valBEmail, [405, 320, 560, 338], [407, 334], 7.0);
+          if (valBEmail.includes("@") && raw.p1_email && valBEmail.toUpperCase() === raw.p1_email.toUpperCase()) {
+            bEmailFr.status = "error";
+            bEmailFr.issue_message = "Candidate email placed in Employer Sec B — click Erase to remove";
+            bEmailFr.replace_existing = true;
+          }
+        }
+
+        addField("p6_doj", 6, "ESIC Form-1", "Date of Appointment (Field 10)", "mandatory", this.textInRect(6, [380, 156, 540, 175]), [382, 158, 520, 173], [384, 170]);
+        addField("p6_nom_name", 6, "ESIC Form-1", "ESIC Nominee Name (Sec c)", "mandatory", this.textInRect(6, [45, 378, 190, 400]), [47, 380, 190, 399], [49, 395]);
+        addField("p6_nom_rel", 6, "ESIC Form-1", "ESIC Nominee Relationship (Sec c)", "mandatory", this.textInRect(6, [191, 378, 320, 400]), [193, 380, 320, 399], [195, 395]);
+        addField("p6_nom_addr", 6, "ESIC Form-1", "ESIC Nominee Address (Sec c)", "mandatory", this.textInRect(6, [340, 378, 550, 400]), [342, 380, 548, 399], [344, 395]);
+
+        addField("p6_tic_name", 6, "ESIC Temp ID Card", "Temp ID Card Name", "mandatory", this.textInRect(6, [170, 610, 340, 628]), [172, 611, 338, 627], [174, 624]);
+        addField("p6_emp_code", 6, "ESIC Form-1", "Employer's Code No. (Field 9)", "employer", this.textInRect(6, [380, 130, 540, 152]), [382, 132, 535, 150], [384, 146]);
+        addField("p6_branch_office", 6, "ESIC Form-1", "Branch Office (Sec A)", "employer", this.textInRect(6, [86, 322, 190, 340]), [86, 322, 190, 340], [88, 335]);
+        addField("p6_dispensary", 6, "ESIC Form-1", "Dispensary (Sec A)", "employer", this.textInRect(6, [226, 322, 322, 340]), [226, 322, 322, 340], [228, 335]);
+        addField("p6_fam2_name", 6, "ESIC Family Particulars", "Family Member 2 Name (e.g. Mother)", "optional", this.textInRect(6, [60, 568, 170, 588]), [62, 570, 168, 586], [64, 582]);
+      }
+
+      // =====================================================================
+      // PAGE 7: ESIC Branch Office Use & Family Continuation Table
+      // =====================================================================
+      if (this.pageCount >= 7) {
+        const p7OfficeRows = [
+          ["p7_ins_date", "1. Date of Allotment of Ins. No.", [306, 440, 563, 463], [310, 456]],
+          ["p7_tic_date", "2. Date of Issue of T.I.C.", [306, 466, 563, 489], [310, 482]],
+          ["p7_dispensary", "3. Name / No. of Dispensary", [306, 492, 563, 515], [310, 508]],
+          ["p7_reciprocal", "4. Reciprocal Medical Arrangements", [306, 518, 563, 551], [310, 536]],
+        ];
+        for (const [fid, lbl, rect, pt] of p7OfficeRows) {
+          addField(fid, 7, "ESIC Branch Office Use", lbl, "employer", this.textInRect(7, rect), rect, pt);
+        }
+
+        const p7RowYs = [
+          [697, 712],
+          [713, 729],
+          [730, 745],
+          [746, 762],
+          [763, 778],
+        ];
+        p7RowYs.forEach(([ry0, ry1], idx) => {
+          const rNum = idx + 1;
+          const cells = [
+            ["sno", `Row ${rNum} Sl. No.`, [43, ry0, 67, ry1], [47, ry1 - 3]],
+            ["name", `Row ${rNum} Name`, [69, ry0, 172, ry1], [72, ry1 - 3]],
+            ["dob", `Row ${rNum} DOB / Age`, [173, ry0, 277, ry1], [176, ry1 - 3]],
+            ["rel", `Row ${rNum} Relationship`, [278, ry0, 372, ry1], [281, ry1 - 3]],
+            ["yes", `Row ${rNum} Residing (Yes)`, [373, ry0, 407, ry1], [380, ry1 - 3]],
+            ["no", `Row ${rNum} Residing (No)`, [408, ry0, 442, ry1], [415, ry1 - 3]],
+            ["town", `Row ${rNum} Town`, [443, ry0, 502, ry1], [446, ry1 - 3]],
+            ["state", `Row ${rNum} State`, [503, ry0, 565, ry1], [506, ry1 - 3]],
+          ];
+          for (const [ckey, clbl, crect, cpt] of cells) {
+            addField(`p7_fam${rNum}_${ckey}`, 7, "ESIC Family Table (Page 7)", clbl, "optional", this.textInRect(7, crect), crect, cpt, 7.5);
+          }
+        });
+      }
+
+      // =====================================================================
+      // PAGES 8 & 9: EPF / EPS Form 2
+      // =====================================================================
+      if (this.pageCount >= 8) {
+        let o = this.rightOf(8, ["1. Name (in Block Letters)"], { width: 220, height: 15, dx: 30, fallback: [180, 128, 400, 143] });
+        addField("p8_name", 8, "EPF Form 2 (Part A)", "Name (Field 1)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(8, ["2. Father's/Husband's Name"], { width: 220, height: 15, dx: 30, fallback: [180, 144, 400, 159] });
+        addField("p8_father", 8, "EPF Form 2 (Part A)", "Father's/Husband's Name (Field 2)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(8, ["6. Account No."], { width: 180, height: 15, dx: 40, fallback: [175, 200, 355, 215] });
+        addField("p8_account_no", 8, "EPF Form 2 (Part A)", "EPF Account No. (Field 6)", "conditional", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(8, ["8. Date of Joining"], { width: 120, height: 15, dx: 40, fallback: [170, 270, 290, 285] });
+        addField("p8_doj", 8, "EPF Form 2 (Part A)", "Date of Joining (Field 8)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+
+        addField("p8_nom2_name", 8, "EPF Form 2 (Part A)", "EPF Nominee 2 Name (Optional)", "optional", this.textInRect(8, [45, 480, 155, 510]), [47, 482, 152, 505], [50, 496]);
+      }
+
+      if (this.pageCount >= 9) {
+        addField("p9_eps_fam1", 9, "EPF Form 2 (Part B - EPS)", "EPS Family Member 1 (Spouse/Child if any)", "optional", this.textInRect(9, [72, 115, 225, 148]), [74, 115, 222, 145], [76, 134]);
+
+        let o = this.rightOf(9, ["Date:"], { width: 110, height: 15, yMin: 430, yMax: 480, fallback: [65, 455, 175, 470] });
+        addField("p9_sub_date", 9, "EPF Form 2 (Part B - EPS)", "Subscriber Date", "mandatory", o.val.replace(/[.…]+/g, "").trim(), o.rect, o.pt);
+
+        addField("p9_eps_nominee", 9, "EPF Form 2 (Part B - EPS)", "EPS Nominee (if no family)", "conditional", this.textInRect(9, [45, 342, 250, 420]), [48, 344, 245, 384], [52, 366]);
+        addField("p9_eps_nom_dob", 9, "EPF Form 2 (Part B - EPS)", "EPS Nominee Date of Birth", "conditional", this.textInRect(9, [255, 342, 390, 420]), [258, 344, 388, 384], [262, 366]);
+        addField("p9_eps_nom_rel", 9, "EPF Form 2 (Part B - EPS)", "EPS Nominee Relationship", "conditional", this.textInRect(9, [395, 342, 550, 420]), [398, 344, 545, 384], [402, 366]);
+
+        o = this.rightOf(9, ["Place :"], { width: 110, height: 15, yMin: 550, fallback: [75, 620, 185, 635] });
+        addField("p9_emp_place", 9, "EPF Form 2 (Employer Cert)", "Employer Place", "employer", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(9, ["Designation"], { width: 130, height: 15, yMin: 650, fallback: [465, 710, 560, 725] });
+        addField("p9_emp_desig", 9, "EPF Form 2 (Employer Cert)", "Candidate Designation (detected)", "employer", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+      }
+
+      // =====================================================================
+      // PAGES 10 & 11: Company Nomination
+      // =====================================================================
+      if (this.pageCount >= 10) {
+        let o = this.rightOf(10, ["A. I,"], { width: 155, height: 14, fallback: [65, 52, 220, 66] });
+        addField("p10_name", 10, "Company Nomination", "Candidate Name", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        const cName = this.textInRect(10, [75, 425, 185, 455]);
+        const cAge = this.textInRect(10, [185, 425, 235, 455]);
+        const cAddr = this.textInRect(10, [235, 425, 365, 455]);
+        const cRel = this.textInRect(10, [365, 425, 440, 455]);
+        const cPct = this.textInRect(10, [440, 425, 550, 455]);
+
+        const p10C = addField("p10_partC_name", 10, "Company Nomination", "Part C Contingent Nominee Name", "conditional", cName, [77, 428, 183, 452], [80, 443]);
+        addField("p10_partC_age", 10, "Company Nomination", "Part C Contingent Nominee Age", "conditional", cAge, [187, 428, 233, 452], [190, 443]);
+        addField("p10_partC_addr", 10, "Company Nomination", "Part C Contingent Nominee Address", "conditional", cAddr, [237, 428, 363, 452], [240, 443]);
+        addField("p10_partC_rel", 10, "Company Nomination", "Part C Contingent Nominee Relationship", "conditional", cRel, [367, 428, 438, 452], [370, 443]);
+        addField("p10_partC_pct", 10, "Company Nomination", "Part C Contingent Proportion (%)", "conditional", cPct, [440, 428, 550, 452], [445, 443]);
+        if (cPct && !cName) {
+          p10C.status = "error";
+          p10C.issue_message = `Proportion '${cPct}%' filled in Part C, but Contingent Nominee details are blank`;
+        }
+      }
+
+      if (this.pageCount >= 11) {
+        let o = this.rightOf(11, ["Name of Employee"], { width: 180, height: 15, yMin: 580, fallback: [140, 645, 320, 660] });
+        addField("p11_name", 11, "Company Nomination", "Name of Employee", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(11, ["Place:"], { width: 140, height: 15, yMin: 620, fallback: [75, 680, 215, 695] });
+        addField("p11_place", 11, "Company Nomination", "Place", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(11, ["Date:"], { width: 120, height: 15, yMin: 640, fallback: [75, 698, 195, 713] });
+        addField("p11_date", 11, "Company Nomination", "Date", "mandatory", o.val, o.rect, o.pt);
+      }
+
+      // =====================================================================
+      // PAGES 12-15: NDA & Undertaking
+      // =====================================================================
+      if (this.pageCount >= 12) {
+        let o = this.rightOf(12, ["I,"], { width: 175, height: 14, yMin: 100, yMax: 165, fallback: [55, 130, 230, 144] });
+        addField("p12_name", 12, "NDA Agreement", "Candidate Name (Page 12)", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(12, ["S/o"], { width: 175, height: 14, yMin: 100, yMax: 165, fallback: [260, 130, 435, 144] });
+        addField("p12_father", 12, "NDA Agreement", "Father's Name (Page 12)", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+      }
+
+      if (this.pageCount >= 14) {
+        let o = this.rightOf(14, ["Name:"], { width: 180, height: 14, yMin: 490, fallback: [300, 520, 480, 534] });
+        addField("p14_name", 14, "NDA Agreement", "Signatory Name (Page 14)", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+      }
+
+      if (this.pageCount >= 15) {
+        let o = this.rightOf(15, ["I,"], { width: 170, height: 14, yMin: 70, yMax: 135, fallback: [55, 100, 225, 114] });
+        addField("p15_name_top", 15, "Undertaking & Integrity Pledge", "Candidate Name (Top)", "mandatory", o.val.replace(/\backnowledge\b|_/gi, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(15, ["Name :"], { width: 150, height: 15, yMin: 580, fallback: [80, 622, 230, 637] });
+        addField("p15_name_bot", 15, "Undertaking & Integrity Pledge", "Candidate Name (Bottom)", "mandatory", o.val.replace(/Signature:?|_/gi, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(15, ["Date:"], { width: 120, height: 15, yMin: 600, fallback: [75, 645, 195, 660] });
+        addField("p15_date", 15, "Undertaking & Integrity Pledge", "Date", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(15, ["Place:"], { width: 140, height: 15, yMin: 620, fallback: [75, 662, 215, 677] });
+        addField("p15_place", 15, "Undertaking & Integrity Pledge", "Place", "mandatory", o.val, o.rect, o.pt);
+      }
+
+      // =====================================================================
+      // PAGES 16-18: Gratuity Form 'F'
+      // =====================================================================
+      if (this.pageCount >= 16) {
+        let o = this.rightOf(16, ["Shri/Shrimati/Kumari"], { width: 200, height: 14, yMin: 110, yMax: 170, fallback: [155, 130, 355, 144] });
+        addField("p16_name", 16, "Gratuity Form 'F'", "Employee Name (Top)", "mandatory", o.val.replace(/[.…]+/g, "").trim(), o.rect, o.pt);
+
+        addField("p16_nom_name", 16, "Gratuity Form 'F'", "Gratuity Nominee Name & Address", "mandatory", this.textInRect(16, [56, 398, 250, 430]), [56, 399, 248, 429], [58, 414], 7.5);
+        addField("p16_nom_rel", 16, "Gratuity Form 'F'", "Gratuity Nominee Relationship", "mandatory", this.textInRect(16, [252, 398, 330, 430]), [254, 399, 328, 429], [257, 414]);
+        addField("p16_nom_age", 16, "Gratuity Form 'F'", "Gratuity Nominee Age", "mandatory", this.textInRect(16, [332, 398, 390, 430]), [334, 399, 388, 429], [337, 414]);
+        addField("p16_nom_pct", 16, "Gratuity Form 'F'", "Gratuity Proportion (%)", "mandatory", this.textInRect(16, [392, 398, 550, 430]), [394, 399, 545, 429], [398, 414]);
+        addField("p16_nom2_name", 16, "Gratuity Form 'F'", "Gratuity Nominee 2 (Optional)", "optional", this.textInRect(16, [56, 432, 250, 464]), [56, 433, 248, 462], [58, 448], 7.5);
+      }
+
+      if (this.pageCount >= 17) {
+        let o = this.rightOf(17, ["5. Department/Branch/Section where employed."], { width: 180, height: 15, fallback: [260, 75, 440, 90] });
+        addField("p17_dept", 17, "Gratuity Form 'F' (Page 2)", "Department / Branch / Section", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(17, ["6. Post held with Ticket or Serial No., if any."], { width: 180, height: 15, fallback: [260, 95, 440, 110] });
+        addField("p17_post", 17, "Gratuity Form 'F' (Page 2)", "Post Held", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(17, ["Village/City:"], { width: 250, height: 14, fallback: [115, 190, 365, 204] });
+        addField("p17_village", 17, "Gratuity Form 'F' (Page 2)", "Village / City", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(17, ["Thana:"], { width: 250, height: 14, fallback: [115, 210, 365, 224] });
+        addField("p17_thana", 17, "Gratuity Form 'F' (Page 2)", "Thana", "conditional", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(17, ["Sub-division:"], { width: 250, height: 14, fallback: [125, 230, 375, 244] });
+        addField("p17_subdiv", 17, "Gratuity Form 'F' (Page 2)", "Sub-division", "conditional", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(17, ["Post Office:"], { width: 250, height: 14, fallback: [120, 250, 370, 264] });
+        addField("p17_po", 17, "Gratuity Form 'F' (Page 2)", "Post Office", "conditional", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(17, ["District:"], { width: 250, height: 14, fallback: [110, 270, 360, 284] });
+        addField("p17_district", 17, "Gratuity Form 'F' (Page 2)", "District", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(17, ["State:"], { width: 250, height: 14, yMin: 270, yMax: 320, fallback: [105, 290, 355, 304] });
+        addField("p17_state", 17, "Gratuity Form 'F' (Page 2)", "State", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+
+        o = this.rightOf(17, ["Place"], { width: 130, height: 14, occurrence: 0, yMin: 310, yMax: 355, fallback: [75, 320, 205, 334] });
+        addField("p17_place", 17, "Gratuity Form 'F' (Page 2)", "Employee Place", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(17, ["Date"], { width: 130, height: 14, occurrence: 0, yMin: 325, yMax: 370, fallback: [75, 338, 205, 352] });
+        addField("p17_date", 17, "Gratuity Form 'F' (Page 2)", "Employee Date", "mandatory", o.val, o.rect, o.pt);
+
+        const p17Text = norm(this.fullTextByPage[17] || "").toUpperCase();
+        const hasP17Sig = p17Text.includes("SIGNED WITH AADHAAR");
+        fields.push({
+          id: "p17_signature",
+          page: 17,
+          section: "Gratuity Form 'F' (Page 2)",
+          label: "Employee Signature / eSign",
+          category: "mandatory",
+          current_value: hasP17Sig ? "Signed" : "",
+          status: hasP17Sig ? "filled" : "missing",
+          issue_message: hasP17Sig ? "" : "Page 17 is missing Employee Signature / eSign",
+          suggested_value: "",
+          insert_point: [420, 345],
+          rect: [400, 320, 545, 355],
+          replace_existing: false,
+          font_size: 8.0,
+        });
+
+        addField("p17_witness1", 17, "Gratuity Form 'F' (Page 2)", "Witness 1 Name, Address & Signature", "mandatory", this.textInRect(17, [56, 422, 298, 456]), [56, 423, 296, 455], [58, 439]);
+        addField("p17_witness2", 17, "Gratuity Form 'F' (Page 2)", "Witness 2 Name, Address & Signature", "mandatory", this.textInRect(17, [56, 458, 298, 492]), [56, 459, 296, 491], [58, 475]);
+
+        o = this.rightOf(17, ["Place"], { width: 130, height: 14, occurrence: 0, yMin: 475, yMax: 515, fallback: [75, 485, 205, 499] });
+        addField("p17_wit_place", 17, "Gratuity Form 'F' (Page 2)", "Witness Place", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(17, ["Date"], { width: 130, height: 14, occurrence: 0, yMin: 490, yMax: 530, fallback: [75, 502, 205, 516] });
+        addField("p17_wit_date", 17, "Gratuity Form 'F' (Page 2)", "Witness Date", "mandatory", o.val, o.rect, o.pt);
+
+        o = this.rightOf(17, ["Employer's Reference No., if any."], { width: 180, height: 15, fallback: [200, 570, 380, 585] });
+        addField("p17_emp_ref", 17, "Gratuity Form 'F' (Employer)", "Employer Reference No.", "employer", o.val, o.rect, o.pt);
+
+        o = this.rightOf(17, ["Designation."], { width: 140, height: 15, yMin: 600, fallback: [460, 625, 560, 640] });
+        addField("p17_emp_desig", 17, "Gratuity Form 'F' (Employer)", "Authorised Officer Designation", "employer", o.val, o.rect, o.pt);
+
+        o = this.rightOf(17, ["Date"], { width: 120, height: 15, occurrence: 0, yMin: 620, yMax: 670, fallback: [75, 640, 195, 655] });
+        addField("p17_emp_date", 17, "Gratuity Form 'F' (Employer)", "Employer Certificate Date", "employer", o.val, o.rect, o.pt);
+      }
+
+      if (this.pageCount >= 18) {
+        let o = this.rightOf(18, ["Date"], { width: 120, height: 15, yMin: 110, yMax: 160, fallback: [75, 130, 195, 145] });
+        addField("p18_date", 18, "Gratuity Form 'F' (Ack)", "Acknowledgement Date", "mandatory", o.val, o.rect, o.pt);
+      }
+
+      // =====================================================================
+      // MASTER PROFILE & CROSS-PAGE VALIDATION + AUTO-FILL
+      // =====================================================================
+      const master = {
+        name: raw.p1_name || raw.p5_name || "",
+        father_name: raw.p1_father_name || "",
+        mother_name: raw.p1_mother_name || "",
+        dob: raw.p1_dob || "",
+        email: raw.p1_email || "",
+        mobile: raw.p1_mobile || "",
+        pan: raw.p1_pan || "",
+        curr_addr: raw.p1_curr_addr || "",
+        curr_city: raw.p1_curr_city || "",
+        curr_state: raw.p1_curr_state || "",
+        curr_pin: raw.p1_curr_pin || "",
+        perm_addr: raw.p1_perm_addr || "",
+        perm_city: raw.p1_perm_city || "",
+        perm_state: raw.p1_perm_state || "",
+        perm_pin: raw.p1_perm_pin || "",
+        doj: raw.p5_doj || raw.p6_doj || raw.p8_doj || "",
+        sign_date: raw.p4_date || raw.p5_date_top || raw.p5_doj || "",
+        bank_ac: raw.p5_bank_ac || "",
+        ifsc: raw.p5_ifsc || "",
+        bank_name: raw.p5_bank_name || "",
+        designation: raw.p9_emp_desig || "",
+        father_dob: raw.p2_fam1_dob || "",
+        father_age: this.pageCount >= 2 ? this.textInRect(2, [282, 102, 315, 124]) : "",
+      };
+
+      if (!master.sign_date && this.pageCount >= 4) {
+        const mEsign = (this.fullTextByPage[4] || "").match(/(\d{2}\/\d{2}\/\d{4})@/);
+        if (mEsign) master.sign_date = mEsign[1].replace(/\//g, "-");
+      }
+
+      const fmap = Object.fromEntries(fields.map((f) => [f.id, f]));
+
+      // 1. Reversed relationship check
+      for (const [relId, contactVal] of [
+        ["p1_curr_rel", raw.p1_curr_contact || ""],
+        ["p1_perm_rel", raw.p1_perm_contact || ""],
+        ["p6_nom_rel", raw.p6_nom_name || ""],
+      ]) {
+        const fr = fmap[relId];
+        if (fr && fr.current_value.toUpperCase() === "SON" && master.father_name && similar(contactVal, master.father_name) >= 0.6) {
+          fr.status = "error";
+          fr.issue_message = `Reversed relationship: '${contactVal}' is Father, but 'SON' is entered`;
+          fr.suggested_value = "FATHER";
+          fr.replace_existing = true;
+        }
+      }
+
+      // 2. Residing Since vs DOB
+      const frRes = fmap.p1_residing_since;
+      if (frRes && frRes.current_value && master.dob) {
+        const dtRes = parseDate(frRes.current_value);
+        const dtDob = parseDate(master.dob);
+        if (dtRes && dtDob && dtRes < dtDob) {
+          frRes.status = "error";
+          frRes.issue_message = `Residing Since (${frRes.current_value}) is earlier than DOB (${master.dob})`;
+          frRes.suggested_value = master.dob;
+          frRes.replace_existing = true;
+        }
+      }
+
+      // 3. ESIC Name typo
+      const frP6Name = fmap.p6_name;
+      if (frP6Name && master.name) {
+        if (!frP6Name.current_value) {
+          frP6Name.status = "autofillable";
+          frP6Name.suggested_value = master.name;
+          frP6Name.issue_message = "Auto-fillable from Page 1 Candidate Name";
+        } else if (norm(frP6Name.current_value).toUpperCase() !== norm(master.name).toUpperCase()) {
+          frP6Name.status = "error";
+          frP6Name.issue_message = `Name mismatch/typo: '${frP6Name.current_value}' vs '${master.name}'`;
+          frP6Name.suggested_value = master.name;
+          frP6Name.replace_existing = true;
+        }
+      }
+
+      // 4. EPF Account No == Bank Account No
+      const frEpfAc = fmap.p8_account_no;
+      if (frEpfAc && frEpfAc.current_value && master.bank_ac) {
+        if (frEpfAc.current_value.replace(/\D/g, "") === master.bank_ac.replace(/\D/g, "")) {
+          frEpfAc.status = "error";
+          frEpfAc.issue_message = "Bank Account Number entered in EPF Account No. field (remove or enter PF/UAN)";
+          frEpfAc.suggested_value = "NA";
+          frEpfAc.replace_existing = true;
+        }
+      }
+
+      // 5. Auto-fill rules
+      const autofillMap = {
+        p1_residing_till: ["PRESENT", "Can auto-fill 'PRESENT'"],
+        p1_passport: [!raw.p1_passport ? "NA" : "", "Mark 'NA' if no passport"],
+        p1_prev_uan: ["NA", "Mark 'NA' if first PF account"],
+        p1_prev_esi: ["NA", "Mark 'NA' if no prior ESIC IP"],
+        p3_rel_ardom: ["NA", "Mark 'NA' if no relatives at Ardom"],
+        p3_med_illness: ["NO", "Mark 'NO' if no major illness"],
+        p5_sig_name: [master.name, "Auto-fill from Page 1 Name"],
+        p5_addr: [master.curr_addr, "Auto-fill from Page 1 Current Address"],
+        p5_mobile: [master.mobile, "Auto-fill from Page 1 Mobile"],
+        p6_ip_email: [master.email || master.mobile, "Auto-fill from Page 1 Email"],
+        p6_nom_name: [master.father_name, "Auto-fill Nominee (Father)"],
+        p6_nom_addr: [master.curr_addr, "Auto-fill from Current Address"],
+        p9_sub_date: [master.sign_date, "Auto-fill Signing Date"],
+        p9_eps_nominee: [master.father_name ? `${master.father_name} (${master.curr_addr})` : "", "Auto-fill Father as EPS Nominee (since unmarried)"],
+        p11_place: [master.curr_city, "Auto-fill from Current City"],
+        p11_date: [master.sign_date, "Auto-fill Signing Date"],
+        p15_date: [master.sign_date, "Auto-fill Signing Date"],
+        p15_place: [master.curr_city, "Auto-fill from Current City"],
+        p16_nom_name: [master.father_name ? `${master.father_name}, ${master.perm_addr}` : "", "Auto-fill Father from Page 1/8"],
+        p16_nom_rel: [master.father_name ? "FATHER" : "", "Auto-fill Relationship"],
+        p16_nom_age: [master.father_age, "Auto-fill Father's Age from Page 2"],
+        p16_nom_pct: [master.father_name ? "100%" : "", "Auto-fill 100% share"],
+        p17_post: [master.designation, "Auto-fill Designation from Page 9"],
+        p17_village: [master.perm_city, "Auto-fill from Permanent City"],
+        p17_district: [master.perm_city, "Auto-fill from Permanent City"],
+        p17_state: [master.perm_state, "Auto-fill from Permanent State"],
+        p17_place: [master.curr_city, "Auto-fill from Current City"],
+        p17_date: [master.sign_date, "Auto-fill Signing Date"],
+        p17_wit_place: [master.curr_city, "Auto-fill from Current City"],
+        p17_wit_date: [master.sign_date, "Auto-fill Signing Date"],
+        p18_date: [master.sign_date, "Auto-fill Signing Date"],
+      };
+
+      for (const [fid, [sug, msg]] of Object.entries(autofillMap)) {
+        const fr = fmap[fid];
+        if (fr && fr.status === "missing" && sug) {
+          fr.status = "autofillable";
+          fr.suggested_value = sug;
+          fr.issue_message = msg;
+        }
+      }
+
+      const stats = {
+        total: fields.length,
+        filled: fields.filter((f) => f.status === "filled").length,
+        missing: fields.filter((f) => f.status === "missing").length,
+        errors: fields.filter((f) => f.status === "error").length,
+        autofillable: fields.filter((f) => f.status === "autofillable").length,
+        employer: fields.filter((f) => f.status === "employer").length,
+      };
+
+      return {
+        is_ardom_template: true,
+        page_count: this.pageCount,
+        pages: this.pagesMeta,
+        master_profile: master,
+        fields,
+        stats,
+        discrepancy_message: buildDiscrepancyMessage(master, fields),
+      };
+    }
+  }
+
+  function buildDiscrepancyMessage(master, fields) {
+    const name = master.name || "Candidate";
+    const byPage = {};
+    for (const f of fields) {
+      if (f.category === "employer") continue;
+      if (["missing", "error", "autofillable"].includes(f.status)) {
+        const msg = f.issue_message || "Missing";
+        if (!byPage[f.page]) byPage[f.page] = [];
+        byPage[f.page].push(`${f.label} (${msg})`);
+      }
+    }
+    const pgs = Object.keys(byPage).map(Number).sort((a, b) => a - b);
+    if (!pgs.length) {
+      return `Hi ${name}, all mandatory fields in your Joining Kit look complete!`;
+    }
+    const lines = [
+      `Hi ${name},`,
+      "",
+      "We reviewed your Joining Kit / CIS and found the following missing/incorrect items. Please update and re-submit:",
+      "",
+    ];
+    for (const pg of pgs) {
+      lines.push(`- Page ${pg}: ${byPage[pg].join("; ")}`);
+    }
+    return lines.join("\n");
+  }
+
+  function wrapLines(text, font, fontSize, maxWidth) {
+    const words = sanitizeWinAnsi(text).split(/\s+/);
+    const lines = [];
+    let current = "";
+    for (const w of words) {
+      const test = current ? `${current} ${w}` : w;
+      if (font.widthOfTextAtSize(test, fontSize) <= maxWidth || !current) {
+        current = test;
+      } else {
+        lines.push(current);
+        current = w;
+      }
+    }
+    if (current) lines.push(current);
+    return lines;
+  }
+
+  async function exportUpdatedPdfClient(originalBytes, fieldEdits, manualAnnotations, whiteouts = [], textStyle = "match") {
+    const { PDFDocument, StandardFonts, rgb } = global.PDFLib;
+    const pdfDoc = await PDFDocument.load(originalBytes, { ignoreEncryption: true });
+    const isBlue = textStyle === "blue";
+    const font = await pdfDoc.embedFont(isBlue ? StandardFonts.Helvetica : StandardFonts.TimesRoman);
+    const pages = pdfDoc.getPages();
+    const inkColor = isBlue ? rgb(0.05, 0.15, 0.45) : rgb(0, 0, 0);
+    const white = rgb(1, 1, 1);
+
+    for (const wo of whiteouts) {
+      const pageNum = parseInt(wo.page, 10);
+      if (pageNum < 1 || pageNum > pages.length) continue;
+      const page = pages[pageNum - 1];
+      const { height: pageH } = page.getSize();
+      const x0 = Number(wo.x0 || 0);
+      const y0 = Number(wo.y0 || 0);
+      const x1 = Number(wo.x1 || 0);
+      const y1 = Number(wo.y1 || 0);
+      page.drawRectangle({
+        x: Math.min(x0, x1),
+        y: pageH - Math.max(y0, y1),
+        width: Math.max(4, Math.abs(x1 - x0)),
+        height: Math.max(4, Math.abs(y1 - y0)),
+        color: white,
+      });
+    }
+
+    for (const edit of fieldEdits) {
+      const pageNum = parseInt(edit.page, 10);
+      const val = sanitizeWinAnsi((edit.value || "").trim());
+      if (pageNum < 1 || pageNum > pages.length) continue;
+      const page = pages[pageNum - 1];
+      const { height: pageH } = page.getSize();
+      const rect = edit.rect;
+      const pt = edit.insert_point;
+      const fontSize = Number(edit.font_size || 8.0);
+
+      if ((edit.replace_existing || edit.erase) && rect && rect.length === 4) {
+        const [x0, y0, x1, y1] = rect;
+        page.drawRectangle({
+          x: x0,
+          y: pageH - y1,
+          width: Math.max(4, x1 - x0),
+          height: Math.max(4, y1 - y0),
+          color: white,
+        });
+      }
+
+      if (edit.erase) continue;
+
+      if (val && pt && pt.length === 2) {
+        const useMovedWrap = Boolean(edit.custom_moved);
+        if (rect && rect.length === 4 && val.length > 26 && !useMovedWrap) {
+          const [x0, y0, x1] = rect;
+          const wrapSize = Math.max(6.5, fontSize - 1.0);
+          const lines = wrapLines(val, font, wrapSize, Math.max(40, x1 - x0 - 4));
+          lines.forEach((ln, idx) => {
+            page.drawText(ln, {
+              x: x0 + 2,
+              y: pageH - (y0 + wrapSize + 2 + idx * (wrapSize * 1.2)),
+              size: wrapSize,
+              font,
+              color: inkColor,
+            });
+          });
+        } else if (useMovedWrap && val.length > 26 && rect && rect.length === 4) {
+          const wrapSize = Math.max(6.5, fontSize - 1.0);
+          const boxW = Math.max(80, rect[2] - rect[0] - 4);
+          const lines = wrapLines(val, font, wrapSize, boxW);
+          lines.forEach((ln, idx) => {
+            page.drawText(ln, {
+              x: Number(pt[0]),
+              y: pageH - (Number(pt[1]) + idx * (wrapSize * 1.2)),
+              size: wrapSize,
+              font,
+              color: inkColor,
+            });
+          });
+        } else {
+          page.drawText(val, {
+            x: Number(pt[0]),
+            y: pageH - Number(pt[1]),
+            size: fontSize,
+            font,
+            color: inkColor,
+          });
+        }
+      }
+    }
+
+    for (const ann of manualAnnotations) {
+      const pageNum = parseInt(ann.page, 10);
+      const rawText = sanitizeWinAnsi((ann.text || "").trim());
+      if (!rawText || pageNum < 1 || pageNum > pages.length) continue;
+      const page = pages[pageNum - 1];
+      const { height: pageH } = page.getSize();
+      const x = Number(ann.x || 50);
+      const y = Number(ann.y || 50);
+      const fontSize = Number(ann.fontSize || 8.0);
+      const lines = rawText.split(/\r?\n/);
+      const lineH = fontSize * 1.25;
+
+      if (ann.maskBackground) {
+        const maxChars = Math.max(...lines.map((l) => l.length));
+        const w = Math.max(60, maxChars * fontSize * 0.55);
+        const h = lines.length * lineH + 4;
+        page.drawRectangle({
+          x: x - 2,
+          y: pageH - (y - fontSize + h),
+          width: w,
+          height: h,
+          color: white,
+        });
+      }
+
+      lines.forEach((ln, idx) => {
+        page.drawText(ln, {
+          x,
+          y: pageH - (y + idx * lineH),
+          size: fontSize,
+          font,
+          color: inkColor,
+        });
+      });
+    }
+
+    return await pdfDoc.save();
+  }
+
+  global.StaticCISEngine = {
+    StaticCISAnalyzer,
+    buildDiscrepancyMessage,
+    exportUpdatedPdfClient,
+  };
+})(window);
