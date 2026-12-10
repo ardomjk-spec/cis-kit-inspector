@@ -30,6 +30,7 @@
       background: var(--bg);
       color: var(--text);
       height: 100vh;
+      height: 100dvh;
       display: flex;
       flex-direction: column;
       overflow: hidden;
@@ -291,6 +292,82 @@
     }
     .page-stage.click-mode { cursor: crosshair; }
     .page-stage img { display: block; width: 760px; height: auto; }
+    .page-stage { touch-action: manipulation; }
+    .page-stage.erase-mode { touch-action: none; }
+    .live-text-preview, .manual-badge, .whiteout-box, .resize-handle, .field-box.move-mode { touch-action: none; }
+
+    /* Mobile View Bar & Quick Editor */
+    .mobile-view-bar {
+      display: none;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 6px 10px;
+      gap: 6px;
+    }
+    .mobile-view-btn {
+      flex: 1;
+      justify-content: center;
+      padding: 6px 8px;
+      font-size: 12px;
+      border-radius: 6px;
+    }
+    .mobile-view-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+      font-weight: 600;
+    }
+    .quick-edit-bar {
+      display: none;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      padding: 8px 10px;
+      gap: 6px;
+      flex-direction: column;
+    }
+    .quick-edit-bar.open { display: flex; }
+    .quick-edit-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; }
+    .quick-edit-row { display: flex; gap: 6px; align-items: center; }
+    .quick-edit-row input {
+      flex: 1;
+      min-width: 0;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 9px;
+      color: #fff;
+      font-size: 13px;
+    }
+
+    @media (max-width: 900px) {
+      header { padding: 8px 10px; gap: 6px; }
+      .brand { font-size: 14px; gap: 6px; }
+      .brand-badge, .privacy-badge, .esign-note { display: none; }
+      .toolbar {
+        width: 100%;
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        padding-bottom: 2px;
+        -webkit-overflow-scrolling: touch;
+      }
+      .toolbar button { white-space: nowrap; padding: 6px 9px; font-size: 12px; flex-shrink: 0; }
+      .stats-bar { padding: 5px 10px; }
+      .stat-pills { flex-wrap: nowrap; overflow-x: auto; width: 100%; -webkit-overflow-scrolling: touch; }
+      .stat-pills .pill { white-space: nowrap; font-size: 11px; padding: 2px 7px; flex-shrink: 0; }
+      .mobile-view-bar.ready { display: flex; }
+      .layout { flex-direction: column; }
+      .viewer-pane { order: 1; flex: none; height: 48%; min-height: 210px; border-bottom: 2px solid var(--border); }
+      .sidebar { order: 2; width: 100%; max-width: none; min-width: 0; flex: 1; height: auto; min-height: 0; border-right: none; }
+      .layout.mobile-pdf-only .viewer-pane { height: 100%; flex: 1; border-bottom: none; }
+      .layout.mobile-pdf-only .sidebar { display: none; }
+      .layout.mobile-fields-only .viewer-pane { display: none; }
+      .layout.mobile-fields-only .sidebar { flex: 1; height: 100%; }
+      .viewer-controls { padding: 6px 8px; flex-wrap: wrap; gap: 6px; }
+      .viewer-controls-right { width: 100%; justify-content: space-between; }
+      #click-hint { display: none; }
+      .canvas-scroll { padding: 8px; }
+      .dropzone { padding: 28px 18px; }
+    }
 
     .overlay-layer { position: absolute; inset: 0; pointer-events: none; }
     .field-box {
@@ -474,9 +551,15 @@
   </div>
 </div>
 
+<div class="mobile-view-bar" id="mobile-view-bar">
+  <button class="mobile-view-btn active" data-mview="split" onclick="setMobileView('split')">Split View</button>
+  <button class="mobile-view-btn" data-mview="pdf" onclick="setMobileView('pdf')">PDF Preview</button>
+  <button class="mobile-view-btn" data-mview="fields" onclick="setMobileView('fields')">Fields &amp; Issues</button>
+</div>
+
 <!-- Main Workspace -->
 <div id="workspace">
-  <div class="layout">
+  <div class="layout" id="main-layout">
     <div class="sidebar">
       <div class="tabs">
         <button class="tab active" data-tab="issues" onclick="setTab('issues')">Missing &amp; Errors</button>
@@ -498,25 +581,29 @@
           <select id="page-select" onchange="goToPage(parseInt(this.value, 10))"></select>
           <button onclick="changePage(1)">Next &rarr;</button>
         </div>
-        <div style="display:flex; align-items:center; gap:10px; font-size:12px; color:var(--muted);">
-          <label style="display:flex; align-items:center; gap:5px;">Style:
+        <div class="viewer-controls-right" style="display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); flex-wrap:wrap;">
+          <label style="display:flex; align-items:center; gap:4px;">Style:
             <select id="text-style-select" onchange="setTextStyle(this.value)" style="background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:3px 6px; font-size:12px;">
               <option value="match">Match Form (Times 8pt Black)</option>
               <option value="blue">Blue Pen (Helvetica)</option>
             </select>
           </label>
-          <span>Zoom:</span>
-          <input type="range" min="550" max="1100" value="760" oninput="setZoom(this.value)" />
+          <div style="display:flex; align-items:center; gap:5px;">
+            <span>Zoom:</span>
+            <input id="zoom-range" type="range" min="260" max="1100" value="760" oninput="setZoom(this.value)" style="width:90px;" />
+            <button type="button" class="mini-btn" onclick="fitPdfToScreen()">Fit</button>
+          </div>
           <span id="click-hint" style="color:#c4b5fd;">Drag any text to move it, or double-click anywhere to add text</span>
         </div>
       </div>
 
-      <div class="canvas-scroll">
-        <div class="page-stage" id="page-stage" onclick="handlePageClick(event)" ondblclick="handlePageDblClick(event)" onmousedown="handleStageMouseDown(event)">
+      <div class="canvas-scroll" id="canvas-scroll">
+        <div class="page-stage" id="page-stage" onclick="handlePageClick(event)" ondblclick="handlePageDblClick(event)" onpointerdown="handleStagePointerDown(event)">
           <img id="page-img" src="" alt="PDF Page" draggable="false" />
           <div class="overlay-layer" id="overlay-layer"></div>
         </div>
       </div>
+      <div class="quick-edit-bar" id="quick-edit-bar"></div>
     </div>
   </div>
 </div>
@@ -590,9 +677,79 @@
     moveBoxMode: false,
     eraseMode: false,
     textStyle: "match",
+    mobileView: "split",
     pendingClick: null,
     imgDisplayWidth: 760
   };
+
+  function setMobileView(mode) {
+    state.mobileView = mode;
+    const layout = document.getElementById("main-layout");
+    layout.classList.remove("mobile-pdf-only", "mobile-fields-only");
+    if (mode === "pdf") layout.classList.add("mobile-pdf-only");
+    else if (mode === "fields") layout.classList.add("mobile-fields-only");
+    document.querySelectorAll(".mobile-view-btn").forEach(b => {
+      b.classList.toggle("active", b.dataset.mview === mode);
+    });
+    if (mode !== "fields") {
+      setTimeout(() => { fitPdfToScreen(); }, 30);
+    }
+    renderQuickEditBar();
+  }
+
+  function fitPdfToScreen() {
+    const sc = document.getElementById("canvas-scroll");
+    if (!sc) return;
+    const w = sc.clientWidth;
+    if (w > 40) {
+      const target = Math.max(260, Math.min(820, w - (window.innerWidth <= 900 ? 18 : 44)));
+      setZoom(target);
+      const zr = document.getElementById("zoom-range");
+      if (zr) zr.value = target;
+    }
+  }
+
+  function renderQuickEditBar() {
+    const bar = document.getElementById("quick-edit-bar");
+    if (!bar) return;
+    if (window.innerWidth > 900 || state.mobileView !== "pdf" || !state.selectedFieldId) {
+      bar.classList.remove("open");
+      return;
+    }
+    const f = state.fields.find(item => item.id === state.selectedFieldId);
+    if (!f) {
+      bar.classList.remove("open");
+      return;
+    }
+    const editVal = state.edits[f.id] !== undefined ? state.edits[f.id] : "";
+    const sugBtn = f.suggested_value && editVal !== f.suggested_value
+      ? `<button class="mini-btn primary" onclick="applySuggestion('${f.id}', event); renderQuickEditBar();">Fill</button>`
+      : "";
+    const eraseBtn = f.current_value
+      ? (state.erased[f.id]
+          ? `<button class="mini-btn" onclick="toggleEraseField('${f.id}', event); renderQuickEditBar();">Undo</button>`
+          : `<button class="mini-btn danger" onclick="toggleEraseField('${f.id}', event); renderQuickEditBar();">Erase</button>`)
+      : "";
+    bar.innerHTML = `
+      <div class="quick-edit-top">
+        <span>Pg ${f.page}: ${escapeHtml(f.label)}</span>
+        <button class="mini-btn" onclick="state.selectedFieldId=null; renderQuickEditBar(); renderOverlays();">Done</button>
+      </div>
+      <div class="quick-edit-row">
+        <input type="text" placeholder="Type value..." value="${escapeHtml(editVal)}"
+               oninput="updateEdit('${f.id}', this.value)" />
+        ${sugBtn}
+        ${eraseBtn}
+      </div>
+    `;
+    bar.classList.add("open");
+  }
+
+  window.addEventListener("resize", () => {
+    if (state.docId || state.pdfDoc) {
+      renderQuickEditBar();
+    }
+  });
 
   const dropzone = document.getElementById("dropzone");
   const fileInput = document.getElementById("file-input");
@@ -645,11 +802,18 @@
       document.getElementById("workspace").style.display = "flex";
       document.getElementById("main-toolbar").style.display = "flex";
       document.getElementById("stats-bar").style.display = "flex";
+      if (window.innerWidth <= 900) {
+        document.getElementById("mobile-view-bar").classList.add("ready");
+        setMobileView("split");
+      } else {
+        document.getElementById("mobile-view-bar").classList.add("ready");
+      }
 
       populatePageSelect();
       updateStats();
       renderSidebar();
       await goToPage(1);
+      requestAnimationFrame(() => fitPdfToScreen());
     } catch (err) {
       statusEl.textContent = "Error reading PDF: " + err.message;
     }
@@ -659,6 +823,7 @@
     document.getElementById("workspace").style.display = "none";
     document.getElementById("main-toolbar").style.display = "none";
     document.getElementById("stats-bar").style.display = "none";
+    document.getElementById("mobile-view-bar").classList.remove("ready");
     document.getElementById("upload-screen").style.display = "flex";
     document.getElementById("upload-status").textContent = "";
     fileInput.value = "";
@@ -942,8 +1107,9 @@
         : `${f.label}: ${f.issue_message || f.current_value || "Filled"}`;
 
       if (state.moveBoxMode) {
-        box.onmousedown = (e) => {
+        box.onpointerdown = (e) => {
           e.stopPropagation();
+          e.preventDefault();
           const startX = e.clientX, startY = e.clientY;
           const origRect = [...f.rect];
           const origPt = [...f.insert_point];
@@ -957,18 +1123,21 @@
             box.style.top = `${f.rect[1] * scale}px`;
           };
           const onUp = () => {
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
             renderOverlays();
           };
-          window.addEventListener("mousemove", onMove);
-          window.addEventListener("mouseup", onUp);
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+          window.addEventListener("pointercancel", onUp);
         };
 
         const handle = document.createElement("div");
         handle.className = "resize-handle";
-        handle.onmousedown = (e) => {
+        handle.onpointerdown = (e) => {
           e.stopPropagation();
+          e.preventDefault();
           const startX = e.clientX, startY = e.clientY;
           const origRect = [...f.rect];
           const onMove = (me) => {
@@ -979,12 +1148,14 @@
             box.style.height = `${(f.rect[3] - f.rect[1]) * scale}px`;
           };
           const onUp = () => {
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
             renderOverlays();
           };
-          window.addEventListener("mousemove", onMove);
-          window.addEventListener("mouseup", onUp);
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+          window.addEventListener("pointercancel", onUp);
         };
         box.appendChild(handle);
       }
@@ -1004,10 +1175,11 @@
         }
         renderOverlays();
         renderSidebar();
+        renderQuickEditBar();
         const cardEl = document.getElementById(`card-${f.id}`);
         const inputEl = document.getElementById(`input-${f.id}`);
         if (cardEl) cardEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        if (inputEl) inputEl.focus();
+        if (inputEl && window.innerWidth > 900) inputEl.focus();
       };
       layer.appendChild(box);
 
@@ -1022,9 +1194,10 @@
         preview.style.fontSize = `${f.font_size * scale}px`;
         preview.textContent = editedVal;
         preview.title = "Drag to move this text anywhere on the page";
-        preview.onmousedown = (e) => {
+        preview.onpointerdown = (e) => {
           if (state.eraseMode) return;
           e.stopPropagation();
+          e.preventDefault();
           const startX = e.clientX, startY = e.clientY;
           const origPt = [...f.insert_point];
           const origRect = [...f.rect];
@@ -1043,12 +1216,14 @@
             preview.style.top = `${(f.insert_point[1] - f.font_size * 0.92) * scale}px`;
           };
           const onUp = () => {
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            window.removeEventListener("pointercancel", onUp);
             if (dragged) renderOverlays();
           };
-          window.addEventListener("mousemove", onMove);
-          window.addEventListener("mouseup", onUp);
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+          window.addEventListener("pointercancel", onUp);
         };
         preview.onclick = (e) => e.stopPropagation();
         layer.appendChild(preview);
@@ -1065,8 +1240,9 @@
       box.style.height = `${Math.abs(wo.y1 - wo.y0) * scale}px`;
       box.title = "Drag to move, drag corner to resize, or click to remove";
       let dragged = false;
-      box.onmousedown = (e) => {
+      box.onpointerdown = (e) => {
         e.stopPropagation();
+        e.preventDefault();
         dragged = false;
         const startX = e.clientX, startY = e.clientY;
         const orig = { x0: wo.x0, y0: wo.y0, x1: wo.x1, y1: wo.y1 };
@@ -1080,19 +1256,22 @@
           box.style.top = `${Math.min(wo.y0, wo.y1) * scale}px`;
         };
         const onUp = () => {
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
           if (!dragged) {
             if (confirm("Remove this whiteout eraser?")) deleteWhiteout(wo.id);
           } else if (state.activeTab === "manual") renderSidebar();
         };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
       };
       const handle = document.createElement("div");
       handle.className = "resize-handle";
-      handle.onmousedown = (e) => {
+      handle.onpointerdown = (e) => {
         e.stopPropagation();
+        e.preventDefault();
         const startX = e.clientX, startY = e.clientY;
         const origX1 = wo.x1, origY1 = wo.y1;
         const onMove = (me) => {
@@ -1102,12 +1281,14 @@
           box.style.height = `${(wo.y1 - wo.y0) * scale}px`;
         };
         const onUp = () => {
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
           if (state.activeTab === "manual") renderSidebar();
         };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
       };
       box.appendChild(handle);
       box.onclick = (e) => e.stopPropagation();
@@ -1125,8 +1306,9 @@
       el.textContent = ann.text;
       el.title = "Drag to move, or click to edit/delete";
       let dragged = false;
-      el.onmousedown = (e) => {
+      el.onpointerdown = (e) => {
         e.stopPropagation();
+        e.preventDefault();
         dragged = false;
         const startX = e.clientX, startY = e.clientY;
         const origX = ann.x, origY = ann.y;
@@ -1140,13 +1322,15 @@
           el.style.top = `${(ann.y - ann.fontSize * 0.92) * scale}px`;
         };
         const onUp = () => {
-          window.removeEventListener("mousemove", onMove);
-          window.removeEventListener("mouseup", onUp);
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
           if (!dragged) openEditManual(ann);
           else if (state.activeTab === "manual") renderSidebar();
         };
-        window.addEventListener("mousemove", onMove);
-        window.addEventListener("mouseup", onUp);
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
       };
       el.onclick = (e) => e.stopPropagation();
       el.ondblclick = (e) => e.stopPropagation();
@@ -1210,7 +1394,7 @@
     openManualAtEvent(event);
   }
 
-  function handleStageMouseDown(event) {
+  function handleStagePointerDown(event) {
     if (!state.eraseMode) return;
     event.preventDefault();
     const img = document.getElementById("page-img");
@@ -1236,8 +1420,9 @@
       draft.style.height = `${Math.abs(curY - startY) * scale}px`;
     };
     const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       draft.remove();
       if (Math.abs(curX - startX) > 4 && Math.abs(curY - startY) > 4) {
         state.whiteouts.push({
@@ -1252,8 +1437,9 @@
         if (state.activeTab === "manual") renderSidebar();
       }
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
 
   function deleteWhiteout(id, event) {
