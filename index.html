@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js"></script>
+  <script src="static_cis_engine.js?v=20261214b"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -966,7 +966,13 @@
       state.originalUntouchedBytes = rawBytes.slice();
       state.originalUntouchedName = file.name || "CIS_Kit.pdf";
       state.filename = file.name || "CIS_Kit.pdf";
-      state.signatureInfo = StaticCISEngine.detectDigitalSignatures(rawBytes);
+      if (typeof StaticCISEngine.detectDigitalSignatures === "function") {
+        state.signatureInfo = StaticCISEngine.detectDigitalSignatures(rawBytes);
+      } else {
+        const rawTxt = new TextDecoder("latin1").decode(rawBytes);
+        const br = rawTxt.match(/\/ByteRange\s*\[\s*\d+\s+\d+\s+\d+\s+\d+\s*\]/g) || [];
+        state.signatureInfo = { hasSignature: br.length > 0, signatureCount: br.length, signers: [] };
+      }
       state.extraDocs = {};
       state.thumbCache = {};
 
@@ -1904,6 +1910,14 @@
 
   function openPagesModal() {
     updateESignStatusBanner();
+    if (!window.StaticCISEngine || typeof StaticCISEngine.exportESignPortfolioClient !== "function") {
+      const banner = document.getElementById("pages-esign-banner");
+      if (banner) {
+        banner.className = "esign-banner";
+        banner.innerHTML =
+          `<b>⚠️ Outdated static_cis_engine.js loaded:</b> Please hard-refresh your browser (<b>Ctrl+Shift+R</b>), and if hosted on GitHub Pages, make sure you also uploaded the updated <code>static_cis_engine.js</code>.`;
+      }
+    }
     renderPagesModal();
     document.getElementById("pages-modal").classList.add("open");
   }
