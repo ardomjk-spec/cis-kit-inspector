@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261214b"></script>
+  <script src="static_cis_engine.js?v=20261214c"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -403,6 +403,39 @@
       cursor: nwse-resize;
       pointer-events: auto;
     }
+    .photo-stamp-box {
+      position: absolute;
+      pointer-events: auto;
+      border: 1.5px dashed #3b82f6;
+      background: #fff;
+      cursor: move;
+      z-index: 6;
+    }
+    .photo-stamp-box img {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: fill;
+      pointer-events: none;
+    }
+    .photo-delete-btn {
+      position: absolute;
+      top: -8px;
+      right: -8px;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #ef4444;
+      color: #fff;
+      border: 1px solid #fff;
+      font-size: 11px;
+      line-height: 1;
+      padding: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
     .field-box.move-mode { cursor: move; box-shadow: inset 0 0 0 1px rgba(59,130,246,0.4); }
     button.move-toggle { background: #0284c7; border-color: #0284c7; color: #fff; }
     .whiteout-draft {
@@ -659,6 +692,8 @@
     <button onclick="resetUpload()">Upload Another PDF</button>
     <button class="primary" onclick="autoFillAll()">Auto-Fill All Suggested</button>
     <button id="pages-docs-btn" onclick="openPagesModal()">Pages &amp; Docs (<span id="pages-btn-count">0</span>)</button>
+    <input type="file" id="photo-stamp-input" accept="image/jpeg,image/png,image/webp" style="display:none" />
+    <button onclick="triggerPhotoStampPicker()">+ Add Photo</button>
     <button id="click-mode-btn" onclick="toggleClickMode()">+ Write Anywhere: OFF</button>
     <button id="move-mode-btn" onclick="toggleMoveBoxMode()">Move Boxes: OFF</button>
     <button id="erase-mode-btn" onclick="toggleEraseMode()">Eraser / Whiteout: OFF</button>
@@ -860,6 +895,7 @@
     erased: {},
     manualAnnotations: [],
     whiteouts: [],
+    imageStamps: [],
     clickMode: false,
     moveBoxMode: false,
     eraseMode: false,
@@ -1032,6 +1068,7 @@
     state.erased = {};
     state.manualAnnotations = [];
     state.whiteouts = [];
+    state.imageStamps = [];
     state.currentPage = 1;
     state.selectedFieldId = null;
 
@@ -1093,6 +1130,7 @@
     state.pagePlanDirty = false;
     state.originalUntouchedBytes = null;
     state.pdfBytes = null;
+    state.imageStamps = [];
     fileInput.value = "";
   }
 
@@ -1153,14 +1191,28 @@
     container.innerHTML = "";
 
     if (state.activeTab === "manual") {
-      if (!state.manualAnnotations.length && !state.whiteouts.length) {
+      if (!state.manualAnnotations.length && !state.whiteouts.length && !state.imageStamps.length) {
         container.innerHTML = `<div style="color:var(--muted); font-size:13px; padding:12px;">
-          No manual notes or whiteout erasers added yet.<br/><br/>
+          No manual notes, photos, or whiteout erasers added yet.<br/><br/>
           • <b>Double-click anywhere</b> on any PDF page to write text.<br/>
+          • Click <b>+ Add Photo</b> to attach a passport-size photo and drag/resize it.<br/>
           • Turn ON <b>Eraser / Whiteout</b> and drag a box over any old entry to erase it.
         </div>`;
         return;
       }
+      state.imageStamps.forEach(st => {
+        const div = document.createElement("div");
+        div.className = "field-card";
+        div.innerHTML = `
+          <div class="fc-head">
+            <span class="fc-title">Page ${st.page}: Photo (${escapeHtml(st.name || "Photo")})</span>
+            <button class="mini-btn danger" onclick="deleteImageStamp('${st.id}', event)">Remove</button>
+          </div>
+          <div class="fc-meta">Size ${Math.round(st.width)}×${Math.round(st.height)}pt • Pos (${Math.round(st.x)}, ${Math.round(st.y)})</div>
+        `;
+        div.onclick = () => goToPage(st.page);
+        container.appendChild(div);
+      });
       state.manualAnnotations.forEach(ann => {
         const div = document.createElement("div");
         div.className = "field-card";
@@ -1562,6 +1614,79 @@
       layer.appendChild(box);
     });
 
+    // Passport photos / image stamps on current page (draggable + corner-resizable)
+    state.imageStamps.filter(s => s.page === state.currentPage).forEach(st => {
+      const box = document.createElement("div");
+      box.className = "photo-stamp-box";
+      box.style.left = `${st.x * scale}px`;
+      box.style.top = `${st.y * scale}px`;
+      box.style.width = `${st.width * scale}px`;
+      box.style.height = `${st.height * scale}px`;
+      box.title = `${st.name || "Photo"} — Drag to move, drag blue corner to resize`;
+
+      const photoImg = document.createElement("img");
+      photoImg.src = st.dataUrl;
+      box.appendChild(photoImg);
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "photo-delete-btn";
+      delBtn.textContent = "×";
+      delBtn.title = "Remove photo";
+      delBtn.onpointerdown = (e) => e.stopPropagation();
+      delBtn.onclick = (e) => deleteImageStamp(st.id, e);
+      box.appendChild(delBtn);
+
+      box.onpointerdown = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const startX = e.clientX, startY = e.clientY;
+        const origX = st.x, origY = st.y;
+        const onMove = (me) => {
+          st.x = Math.max(0, origX + (me.clientX - startX) / scale);
+          st.y = Math.max(0, origY + (me.clientY - startY) / scale);
+          box.style.left = `${st.x * scale}px`;
+          box.style.top = `${st.y * scale}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          if (state.activeTab === "manual") renderSidebar();
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      };
+
+      const handle = document.createElement("div");
+      handle.className = "resize-handle";
+      handle.onpointerdown = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        const startX = e.clientX, startY = e.clientY;
+        const origW = st.width, origH = st.height;
+        const onMove = (me) => {
+          st.width = Math.max(24, origW + (me.clientX - startX) / scale);
+          st.height = Math.max(24, origH + (me.clientY - startY) / scale);
+          box.style.width = `${st.width * scale}px`;
+          box.style.height = `${st.height * scale}px`;
+        };
+        const onUp = () => {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          window.removeEventListener("pointercancel", onUp);
+          if (state.activeTab === "manual") renderSidebar();
+        };
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+        window.addEventListener("pointercancel", onUp);
+      };
+      box.appendChild(handle);
+      box.onclick = (e) => e.stopPropagation();
+      layer.appendChild(box);
+    });
+
     state.manualAnnotations.filter(a => a.page === state.currentPage).forEach(ann => {
       const el = document.createElement("div");
       el.className = "manual-badge"
@@ -1878,13 +2003,79 @@
         state.whiteouts,
         state.textStyle,
         state.pagePlanDirty ? state.pagePlan : null,
-        state.extraDocs
+        state.extraDocs,
+        state.imageStamps
       );
       triggerBlobDownload(outBytes, "Updated_" + state.filename);
     } catch (err) {
       alert("Failed to export updated PDF: " + err.message);
     }
   }
+
+  // ==================== Passport Photo / Image Stamp ====================
+  const photoStampInput = document.getElementById("photo-stamp-input");
+  function triggerPhotoStampPicker() {
+    photoStampInput.click();
+  }
+  function deleteImageStamp(id, event) {
+    if (event) event.stopPropagation();
+    state.imageStamps = state.imageStamps.filter(s => s.id !== id);
+    renderOverlays();
+    if (state.activeTab === "manual") renderSidebar();
+  }
+  photoStampInput.addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    const objUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = reject;
+        i.src = objUrl;
+      });
+      const type = (file.type || "").toLowerCase();
+      let dataUrl;
+      if (type === "image/png" || type === "image/jpeg" || type === "image/jpg") {
+        dataUrl = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(r.result);
+          r.onerror = reject;
+          r.readAsDataURL(file);
+        });
+      } else {
+        const c = document.createElement("canvas");
+        c.width = img.naturalWidth || img.width;
+        c.height = img.naturalHeight || img.height;
+        c.getContext("2d").drawImage(img, 0, 0);
+        dataUrl = c.toDataURL("image/png");
+      }
+      const natW = Math.max(1, img.naturalWidth || img.width);
+      const natH = Math.max(1, img.naturalHeight || img.height);
+      const defaultW = 92;
+      const defaultH = Math.max(40, Math.min(160, Math.round(defaultW * (natH / natW))));
+      const defaultX = state.currentPage === 1 ? 455 : 230;
+      const defaultY = state.currentPage === 1 ? 86 : 160;
+      state.imageStamps.push({
+        id: "img_" + Date.now(),
+        page: state.currentPage,
+        x: defaultX,
+        y: defaultY,
+        width: defaultW,
+        height: defaultH,
+        name: file.name || "Photo",
+        maskBackground: true,
+        dataUrl
+      });
+      renderOverlays();
+      if (state.activeTab === "manual") renderSidebar();
+    } catch (err) {
+      alert("Could not load image: " + err.message);
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  });
 
   // ==================== Page & Document Organizer ====================
   const extraDocInput = document.getElementById("extra-doc-input");
@@ -2156,7 +2347,8 @@
         state.whiteouts,
         state.textStyle,
         state.pagePlan,
-        state.extraDocs
+        state.extraDocs,
+        state.imageStamps
       );
       await loadWorkingPdfIntoWorkspace(rebuiltBytes);
       closeModal("pages-modal");
@@ -2175,7 +2367,8 @@
         state.whiteouts,
         state.textStyle,
         state.pagePlan,
-        state.extraDocs
+        state.extraDocs,
+        state.imageStamps
       );
       triggerBlobDownload(outBytes, "Merged_" + state.filename);
     } catch (err) {
