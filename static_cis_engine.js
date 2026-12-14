@@ -1151,9 +1151,58 @@
     return lines;
   }
 
-  async function exportUpdatedPdfClient(originalBytes, fieldEdits, manualAnnotations, whiteouts = [], textStyle = "match") {
-    const { PDFDocument, StandardFonts, rgb } = global.PDFLib;
-    const pdfDoc = await PDFDocument.load(originalBytes, { ignoreEncryption: true });
+  function detectDigitalSignatures(pdfBytes) {
+    if (!pdfBytes || !pdfBytes.length) {
+      return { hasSignature: false, signatureCount: 0, signers: [] };
+    }
+    const text = new TextDecoder("latin1").decode(pdfBytes);
+    const brMatches = text.match(/\/ByteRange\s*\[\s*\d+\s+\d+\s+\d+\s+\d+\s*\]/g) || [];
+    const sigDictMatches = text.match(/\/Type\s*\/Sig\b/g) || [];
+    const count = Math.max(brMatches.length, sigDictMatches.length);
+
+    const signers = [];
+    const sigBlockRegex = /<<(?:(?!(?:>>)).){0,1200}\/ByteRange\s*\[[^\]]+\](?:(?!(?:>>)).){0,1200}>>/gs;
+    let m;
+    while ((m = sigBlockRegex.exec(text)) !== null) {
+      const nameMatch = m[0].match(/\/Name\s*\(([^)]{1,100})\)/);
+      if (nameMatch && nameMatch[1]) {
+        const clean = norm(nameMatch[1].replace(/\\([()\\])/g, "$1"));
+        if (clean && !signers.includes(clean)) signers.push(clean);
+      }
+    }
+    return {
+      hasSignature: count > 0,
+      signatureCount: count,
+      signers,
+    };
+  }
+
+  async function imageBytesToPdfBytes(imgBytes, mimeType) {
+    const { PDFDocument } = global.PDFLib;
+    const doc = await PDFDocument.create();
+    const isPng = String(mimeType || "").toLowerCase().includes("png");
+    const img = isPng ? await doc.embedPng(imgBytes) : await doc.embedJpg(imgBytes);
+    const landscape = img.width > img.height * 1.15;
+    const pageW = landscape ? 842 : 595;
+    const pageH = landscape ? 595 : 842;
+    const margin = 24;
+    const maxW = pageW - margin * 2;
+    const maxH = pageH - margin * 2;
+    const scale = Math.min(maxW / img.width, maxH / img.height);
+    const drawW = img.width * scale;
+    const drawH = img.height * scale;
+    const page = doc.addPage([pageW, pageH]);
+    page.drawImage(img, {
+      x: (pageW - drawW) / 2,
+      y: (pageH - drawH) / 2,
+      width: drawW,
+      height: drawH,
+    });
+    return await doc.save();
+  }
+
+  async function applyEditsToPdfDoc(pdfDoc, fieldEdits, manualAnnotations, whiteouts = [], textStyle = "match") {
+    const { StandardFonts, rgb } = global.PDFLib;
     const isBlue = textStyle === "blue";
     const font = await pdfDoc.embedFont(isBlue ? StandardFonts.Helvetica : StandardFonts.TimesRoman);
     const pages = pdfDoc.getPages();
@@ -1276,13 +1325,167 @@
         });
       });
     }
+  }
 
-    return await pdfDoc.save();
+  async function exportUpdatedPdfClient(
+    originalBytes,
+    fieldEdits,
+    manualAnnotations,
+    whiteouts = [],
+    textStyle = "match",
+    pagePlan = null,
+    extraDocsMap = null
+  ) {
+    const { PDFDocument, degrees } = global.PDFLib;
+    const pdfDoc = await PDFDocument.load(originalBytes, { ignoreEncryption: true });
+    await applyEditsToPdfDoc(pdfDoc, fieldEdits, manualAnnotations, whiteouts, textStyle);
+
+    if (!pagePlan || !pagePlan.length) {
+      return await pdfDoc.save();
+    }
+
+    const outDoc = await PDFDocument.create();
+    const loadedExtras = {};
+    for (const item of pagePlan) {
+      let srcDoc = pdfDoc;
+      if (item.sourceId !== "original") {
+        if (!loadedExtras[item.sourceId]) {
+          const extra = extraDocsMap && extraDocsMap[item.sourceId];
+          if (!extra || !extra.pdfBytes) continue;
+          loadedExtras[item.sourceId] = await PDFDocument.load(extra.pdfBytes, { ignoreEncryption: true });
+        }
+        srcDoc = loadedExtras[item.sourceId];
+      }
+      const pageIdx = parseInt(item.sourcePageIndex, 10);
+      if (pageIdx < 0 || pageIdx >= srcDoc.getPageCount()) continue;
+      const [copied] = await outDoc.copyPages(srcDoc, [pageIdx]);
+      const rot = parseInt(item.rotation || 0, 10);
+      if (rot) {
+        const curDeg = copied.getRotation().angle || 0;
+        copied.setRotation(degrees((curDeg + rot) % 360));
+      }
+      outDoc.addPage(copied);
+    }
+
+    return await outDoc.save();
+  }
+
+  function sanitizePdfFilename(name, index) {
+    let base = sanitizeWinAnsi(String(name || `Document_${index}.pdf`)).replace(/[\\/:*?"<>|]/g, "_").trim();
+    if (!base.toLowerCase().endsWith(".pdf")) base += ".pdf";
+    const prefix = String(index).padStart(2, "0") + "_";
+    return prefix + base;
+  }
+
+  async function exportESignPortfolioClient(originalUntouchedBytes, originalFilename, extraDocsList, masterProfile = {}) {
+    const { PDFDocument, PDFName, StandardFonts, rgb } = global.PDFLib;
+    const portfolioDoc = await PDFDocument.create();
+    const fontBold = await portfolioDoc.embedFont(StandardFonts.HelveticaBold);
+    const fontReg = await portfolioDoc.embedFont(StandardFonts.Helvetica);
+
+    const page = portfolioDoc.addPage([595, 842]);
+    page.drawRectangle({ x: 0, y: 760, width: 595, height: 82, color: rgb(0.06, 0.09, 0.16) });
+    page.drawText("CIS Kit - eSign-Safe Document Package (PDF Portfolio)", {
+      x: 36,
+      y: 802,
+      size: 15,
+      font: fontBold,
+      color: rgb(1, 1, 1),
+    });
+    const candName = sanitizeWinAnsi(masterProfile.name || "Candidate");
+    page.drawText(`Candidate: ${candName}   |   Generated: ${new Date().toISOString().slice(0, 10)}`, {
+      x: 36,
+      y: 778,
+      size: 10,
+      font: fontReg,
+      color: rgb(0.75, 0.84, 0.98),
+    });
+
+    page.drawRectangle({
+      x: 36,
+      y: 660,
+      width: 523,
+      height: 80,
+      color: rgb(0.93, 0.97, 0.94),
+      borderColor: rgb(0.06, 0.72, 0.5),
+      borderWidth: 1,
+    });
+    page.drawText("Why this file is a PDF Portfolio (eSign Preserved):", {
+      x: 48,
+      y: 720,
+      size: 11,
+      font: fontBold,
+      color: rgb(0.03, 0.35, 0.2),
+    });
+    const infoLines = wrapLines(
+      "The original signed CIS Kit is bundled inside this Portfolio completely untouched so its Aadhaar eSign / Digital Signature remains 100% VALID. Open this file in Adobe Acrobat Reader (Portfolio / Attachments panel) to view and verify the signed CIS Kit and all attached documents.",
+      fontReg,
+      9.5,
+      498
+    );
+    infoLines.forEach((ln, idx) => {
+      page.drawText(ln, { x: 48, y: 702 - idx * 14, size: 9.5, font: fontReg, color: rgb(0.1, 0.2, 0.15) });
+    });
+
+    page.drawText("Bundled Documents inside this Portfolio:", {
+      x: 36,
+      y: 632,
+      size: 11.5,
+      font: fontBold,
+      color: rgb(0.1, 0.14, 0.22),
+    });
+
+    const origAttachName = sanitizePdfFilename(originalFilename || "CIS_Kit_Signed.pdf", 1);
+    await portfolioDoc.attach(originalUntouchedBytes, origAttachName, {
+      mimeType: "application/pdf",
+      description: "Original eSigned CIS Kit (Untouched - eSign Preserved)",
+    });
+
+    const entries = [
+      { fileName: origAttachName, role: "Original CIS Kit (Untouched, eSign Preserved)" },
+    ];
+
+    const usedNames = new Set([origAttachName.toLowerCase()]);
+    for (let i = 0; i < (extraDocsList || []).length; i++) {
+      const docItem = extraDocsList[i];
+      if (!docItem || !docItem.pdfBytes) continue;
+      let attachName = sanitizePdfFilename(docItem.name || `Extra_Doc_${i + 1}.pdf`, i + 2);
+      while (usedNames.has(attachName.toLowerCase())) {
+        attachName = attachName.replace(/\.pdf$/i, `_${i + 2}.pdf`);
+      }
+      usedNames.add(attachName.toLowerCase());
+      await portfolioDoc.attach(docItem.pdfBytes, attachName, {
+        mimeType: "application/pdf",
+        description: `Supporting Document: ${sanitizeWinAnsi(docItem.name || attachName)}`,
+      });
+      entries.push({ fileName: attachName, role: `Attached Document (${docItem.pageCount || 1} page(s))` });
+    }
+
+    let rowY = 606;
+    entries.forEach((ent) => {
+      if (rowY < 60) return;
+      page.drawRectangle({ x: 36, y: rowY - 6, width: 523, height: 22, color: rgb(0.96, 0.97, 0.99) });
+      page.drawText(ent.fileName, { x: 44, y: rowY + 1, size: 9.5, font: fontBold, color: rgb(0.08, 0.12, 0.2) });
+      page.drawText(ent.role, { x: 290, y: rowY + 1, size: 9, font: fontReg, color: rgb(0.3, 0.36, 0.45) });
+      rowY -= 26;
+    });
+
+    portfolioDoc.catalog.set(PDFName.of("PageMode"), PDFName.of("UseAttachments"));
+    const collectionDict = portfolioDoc.context.obj({
+      Type: PDFName.of("Collection"),
+      View: PDFName.of("D"),
+    });
+    portfolioDoc.catalog.set(PDFName.of("Collection"), collectionDict);
+
+    return await portfolioDoc.save();
   }
 
   global.StaticCISEngine = {
     StaticCISAnalyzer,
     buildDiscrepancyMessage,
+    detectDigitalSignatures,
+    imageBytesToPdfBytes,
     exportUpdatedPdfClient,
+    exportESignPortfolioClient,
   };
 })(window);
