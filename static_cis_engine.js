@@ -1201,7 +1201,26 @@
     return await doc.save();
   }
 
-  async function applyEditsToPdfDoc(pdfDoc, fieldEdits, manualAnnotations, whiteouts = [], textStyle = "match") {
+  function dataUrlToBytesAndMime(dataUrl) {
+    const str = String(dataUrl || "");
+    const m = str.match(/^data:([^;]+);base64,(.+)$/i);
+    if (!m) return null;
+    const binStr = atob(m[2]);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) {
+      bytes[i] = binStr.charCodeAt(i);
+    }
+    return { mimeType: m[1].toLowerCase(), bytes };
+  }
+
+  async function applyEditsToPdfDoc(
+    pdfDoc,
+    fieldEdits,
+    manualAnnotations,
+    whiteouts = [],
+    textStyle = "match",
+    imageStamps = []
+  ) {
     const { StandardFonts, rgb } = global.PDFLib;
     const isBlue = textStyle === "blue";
     const font = await pdfDoc.embedFont(isBlue ? StandardFonts.Helvetica : StandardFonts.TimesRoman);
@@ -1325,6 +1344,39 @@
         });
       });
     }
+
+    for (const stamp of imageStamps || []) {
+      const pageNum = parseInt(stamp.page, 10);
+      if (pageNum < 1 || pageNum > pages.length) continue;
+      const decoded = dataUrlToBytesAndMime(stamp.dataUrl);
+      if (!decoded) continue;
+      const page = pages[pageNum - 1];
+      const { height: pageH } = page.getSize();
+      const x = Number(stamp.x || 50);
+      const y = Number(stamp.y || 50);
+      const w = Math.max(12, Number(stamp.width || 90));
+      const h = Math.max(12, Number(stamp.height || 110));
+
+      if (stamp.maskBackground !== false) {
+        page.drawRectangle({
+          x,
+          y: pageH - y - h,
+          width: w,
+          height: h,
+          color: white,
+        });
+      }
+
+      const embedded = decoded.mimeType.includes("png")
+        ? await pdfDoc.embedPng(decoded.bytes)
+        : await pdfDoc.embedJpg(decoded.bytes);
+      page.drawImage(embedded, {
+        x,
+        y: pageH - y - h,
+        width: w,
+        height: h,
+      });
+    }
   }
 
   async function exportUpdatedPdfClient(
@@ -1334,11 +1386,12 @@
     whiteouts = [],
     textStyle = "match",
     pagePlan = null,
-    extraDocsMap = null
+    extraDocsMap = null,
+    imageStamps = []
   ) {
     const { PDFDocument, degrees } = global.PDFLib;
     const pdfDoc = await PDFDocument.load(originalBytes, { ignoreEncryption: true });
-    await applyEditsToPdfDoc(pdfDoc, fieldEdits, manualAnnotations, whiteouts, textStyle);
+    await applyEditsToPdfDoc(pdfDoc, fieldEdits, manualAnnotations, whiteouts, textStyle, imageStamps);
 
     if (!pagePlan || !pagePlan.length) {
       return await pdfDoc.save();
