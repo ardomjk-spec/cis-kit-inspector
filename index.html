@@ -511,6 +511,140 @@
       padding: 7px 10px;
       font-size: 13px;
     }
+
+    /* Page & Document Organizer Modal */
+    .modal.modal-wide {
+      max-width: 1020px;
+      max-height: 92vh;
+      overflow: hidden;
+    }
+    .esign-banner {
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      line-height: 1.45;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.12);
+      color: #fde68a;
+    }
+    .esign-banner.safe {
+      border-color: rgba(16, 185, 129, 0.4);
+      background: rgba(16, 185, 129, 0.12);
+      color: #a7f3d0;
+    }
+    .pages-action-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .pages-action-bar select {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 12.5px;
+    }
+    .extra-docs-chips {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .extra-doc-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(59, 130, 246, 0.15);
+      border: 1px solid rgba(59, 130, 246, 0.4);
+      color: #bfdbfe;
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-size: 11.5px;
+    }
+    .extra-doc-chip button {
+      padding: 0 4px;
+      border: none;
+      background: transparent;
+      color: #fca5a5;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .pages-grid {
+      flex: 1;
+      min-height: 220px;
+      max-height: 48vh;
+      overflow-y: auto;
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 12px;
+      padding: 4px;
+    }
+    .page-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .page-card.is-extra {
+      border-color: rgba(56, 189, 248, 0.65);
+      background: rgba(14, 116, 144, 0.12);
+    }
+    .page-thumb-wrap {
+      width: 100%;
+      aspect-ratio: 3 / 4;
+      background: #fff;
+      border-radius: 4px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+    .page-thumb-wrap img {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      transition: transform 0.15s ease;
+    }
+    .page-card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .page-source-tag {
+      font-size: 10.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .page-card.is-extra .page-source-tag {
+      color: #7dd3fc;
+    }
+    .page-card-actions {
+      display: flex;
+      justify-content: space-between;
+      gap: 4px;
+    }
+    .page-card-actions button {
+      padding: 3px 6px;
+      font-size: 11px;
+      border-radius: 5px;
+      flex: 1;
+      justify-content: center;
+    }
   </style>
 </head>
 <body>
@@ -524,6 +658,7 @@
   <div class="toolbar" id="main-toolbar" style="display:none;">
     <button onclick="resetUpload()">Upload Another PDF</button>
     <button class="primary" onclick="autoFillAll()">Auto-Fill All Suggested</button>
+    <button id="pages-docs-btn" onclick="openPagesModal()">Pages &amp; Docs (<span id="pages-btn-count">0</span>)</button>
     <button id="click-mode-btn" onclick="toggleClickMode()">+ Write Anywhere: OFF</button>
     <button id="move-mode-btn" onclick="toggleMoveBoxMode()">Move Boxes: OFF</button>
     <button id="erase-mode-btn" onclick="toggleEraseMode()">Eraser / Whiteout: OFF</button>
@@ -534,7 +669,7 @@
 
 <div class="stats-bar" id="stats-bar" style="display:none;">
   <div class="stat-pills" id="stat-pills"></div>
-  <div class="esign-note">Note: Editing an Aadhaar-eSigned PDF creates an updated draft (breaks original eSign; re-eSign if required).</div>
+  <div class="esign-note" id="esign-note">Note: Editing an Aadhaar-eSigned PDF creates an updated draft (breaks original eSign; re-eSign if required).</div>
 </div>
 
 <!-- Upload Screen -->
@@ -651,6 +786,50 @@
   </div>
 </div>
 
+<!-- Page & Document Organizer Modal -->
+<div class="modal-backdrop" id="pages-modal">
+  <div class="modal modal-wide">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+      <h3>Page &amp; Document Organizer (Add / Delete / Reorder Pages &amp; Extra Docs)</h3>
+      <button type="button" class="mini-btn" onclick="closeModal('pages-modal')">Close</button>
+    </div>
+
+    <div id="pages-esign-banner" class="esign-banner"></div>
+
+    <div class="pages-action-bar">
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <input type="file" id="extra-doc-input" accept="application/pdf,image/png,image/jpeg,image/webp" multiple style="display:none" />
+        <button type="button" class="primary" onclick="triggerExtraDocPicker(null)">+ Add Docs (PDF / JPG / PNG)</button>
+        <label style="font-size:12px; color:var(--muted); display:flex; align-items:center; gap:5px;">
+          Insert:
+          <select id="insert-pos-select">
+            <option value="end">At End (After Last Page)</option>
+            <option value="start">At Beginning (Before Page 1)</option>
+            <option value="after-current">After Current Viewer Page</option>
+          </select>
+        </label>
+      </div>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="mini-btn" onclick="restoreOriginalPages()">Restore Original Pages</button>
+        <button type="button" class="mini-btn danger" onclick="clearExtraDocs()">Clear Added Docs</button>
+      </div>
+    </div>
+
+    <div class="extra-docs-chips" id="extra-docs-chips"></div>
+
+    <div class="pages-grid" id="pages-grid"></div>
+
+    <div class="modal-row" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:10px;">
+      <span id="pages-plan-summary" style="font-size:12px; color:var(--muted);"></span>
+      <div class="modal-row" style="margin-left:auto;">
+        <button type="button" onclick="applyPagePlanToWorkspace()">Apply to Editor</button>
+        <button type="button" class="primary" onclick="downloadMergedFromModal()" title="Creates one flat PDF with your added/deleted/reordered pages (requires re-eSign if original was eSigned)">Download Merged PDF (For Re-eSign)</button>
+        <button type="button" class="success" onclick="downloadESignPortfolio()" title="Bundles the untouched original signed CIS PDF + extra docs into one Adobe PDF Portfolio so original eSign stays VALID">Download eSign-Safe Portfolio (.pdf)</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
   if (window.pdfjsLib) {
     pdfjsLib.GlobalWorkerOptions.workerSrc =
@@ -660,8 +839,16 @@
   let state = {
     filename: "CIS_Kit.pdf",
     pdfBytes: null,
+    originalUntouchedBytes: null,
+    originalUntouchedName: "CIS_Kit.pdf",
+    signatureInfo: { hasSignature: false, signatureCount: 0, signers: [] },
     pdfDoc: null,
     renderedPages: {}, // pageNum -> dataURL
+    thumbCache: {}, // `${sourceId}_${pageIdx}` -> dataURL
+    extraDocs: {}, // id -> { id, name, pageCount, pdfBytes, pdfDoc }
+    pagePlan: [], // { uid, sourceId, sourcePageIndex, rotation, label }
+    pagePlanDirty: false,
+    pendingInsertIndex: null,
     pageCount: 0,
     pages: [],
     currentPage: 1,
@@ -775,28 +962,15 @@
 
     try {
       const arrayBuf = await file.arrayBuffer();
-      state.pdfBytes = new Uint8Array(arrayBuf);
+      const rawBytes = new Uint8Array(arrayBuf);
+      state.originalUntouchedBytes = rawBytes.slice();
+      state.originalUntouchedName = file.name || "CIS_Kit.pdf";
       state.filename = file.name || "CIS_Kit.pdf";
+      state.signatureInfo = StaticCISEngine.detectDigitalSignatures(rawBytes);
+      state.extraDocs = {};
+      state.thumbCache = {};
 
-      const loadingTask = pdfjsLib.getDocument({ data: state.pdfBytes.slice() });
-      const pdfDoc = await loadingTask.promise;
-      state.pdfDoc = pdfDoc;
-      state.renderedPages = {};
-
-      const analyzer = new StaticCISEngine.StaticCISAnalyzer(pdfDoc);
-      await analyzer.prepare();
-      const data = analyzer.analyze();
-
-      state.pageCount = data.page_count;
-      state.pages = data.pages;
-      state.masterProfile = data.master_profile || {};
-      state.fields = data.fields || [];
-      state.edits = {};
-      state.erased = {};
-      state.manualAnnotations = [];
-      state.whiteouts = [];
-      state.currentPage = 1;
-      state.selectedFieldId = null;
+      await loadWorkingPdfIntoWorkspace(rawBytes);
 
       document.getElementById("upload-screen").style.display = "none";
       document.getElementById("workspace").style.display = "flex";
@@ -808,14 +982,95 @@
       } else {
         document.getElementById("mobile-view-bar").classList.add("ready");
       }
-
-      populatePageSelect();
-      updateStats();
-      renderSidebar();
-      await goToPage(1);
       requestAnimationFrame(() => fitPdfToScreen());
     } catch (err) {
       statusEl.textContent = "Error reading PDF: " + err.message;
+    }
+  }
+
+  function initPagePlanFromWorkingPdf(pageCount) {
+    state.pagePlan = [];
+    for (let i = 0; i < pageCount; i++) {
+      state.pagePlan.push({
+        uid: "orig_" + i + "_" + Math.random().toString(36).slice(2, 6),
+        sourceId: "original",
+        sourcePageIndex: i,
+        rotation: 0,
+        label: `CIS Pg ${i + 1}`,
+      });
+    }
+    state.pagePlanDirty = false;
+    updatePagesButtonLabel();
+  }
+
+  async function loadWorkingPdfIntoWorkspace(pdfBytes) {
+    state.pdfBytes = pdfBytes;
+    const loadingTask = pdfjsLib.getDocument({ data: state.pdfBytes.slice() });
+    const pdfDoc = await loadingTask.promise;
+    state.pdfDoc = pdfDoc;
+    state.renderedPages = {};
+    // Refresh original page thumbnails in cache
+    Object.keys(state.thumbCache).forEach(k => {
+      if (k.startsWith("original_")) delete state.thumbCache[k];
+    });
+
+    const analyzer = new StaticCISEngine.StaticCISAnalyzer(pdfDoc);
+    await analyzer.prepare();
+    const data = analyzer.analyze();
+
+    state.pageCount = data.page_count;
+    state.pages = data.pages;
+    state.masterProfile = data.master_profile || {};
+    state.fields = data.fields || [];
+    state.edits = {};
+    state.erased = {};
+    state.manualAnnotations = [];
+    state.whiteouts = [];
+    state.currentPage = 1;
+    state.selectedFieldId = null;
+
+    initPagePlanFromWorkingPdf(state.pageCount);
+    updateESignStatusBanner();
+    populatePageSelect();
+    updateStats();
+    renderSidebar();
+    await goToPage(1);
+  }
+
+  function updatePagesButtonLabel() {
+    const el = document.getElementById("pages-btn-count");
+    if (!el) return;
+    const extraCount = Object.keys(state.extraDocs).length;
+    el.textContent = extraCount > 0 ? `${state.pagePlan.length}p, +${extraCount} doc` : `${state.pagePlan.length}p`;
+  }
+
+  function updateESignStatusBanner() {
+    const sig = state.signatureInfo || { hasSignature: false, signatureCount: 0, signers: [] };
+    const topNote = document.getElementById("esign-note");
+    if (topNote) {
+      if (sig.hasSignature) {
+        topNote.textContent = `eSign Detected (${sig.signatureCount}): Flat edits/merges need re-eSign. Use Pages & Docs -> eSign-Safe Portfolio to keep original eSign valid.`;
+        topNote.style.color = "#fbbf24";
+      } else {
+        topNote.textContent = "No cryptographic eSign detected (or visual signature only). Safe to edit or add/delete pages.";
+        topNote.style.color = "#6ee7b7";
+      }
+    }
+    const banner = document.getElementById("pages-esign-banner");
+    if (banner) {
+      if (sig.hasSignature) {
+        banner.className = "esign-banner";
+        const signerTxt = sig.signers && sig.signers.length ? ` (Signer: ${escapeHtml(sig.signers.join(", "))})` : "";
+        banner.innerHTML =
+          `<b>⚠️ Cryptographic eSign Detected (${sig.signatureCount} signature${sig.signatureCount > 1 ? "s" : ""})${signerTxt}:</b> ` +
+          `No PDF tool can add or delete pages inside a signed PDF without invalidating its cryptographic eSign.<br/>` +
+          `• <b>Download Merged PDF</b>: Builds one flat PDF with your added/deleted/reordered pages (employee must re-eSign).<br/>` +
+          `• <b>Download eSign-Safe Portfolio</b>: Bundles the <b>100% untouched original signed CIS</b> + your extra docs inside one .pdf file so the original eSign stays <b>VALID</b> in Adobe Reader/Acrobat.`;
+      } else {
+        banner.className = "esign-banner safe";
+        banner.innerHTML =
+          `<b>✓ No Cryptographic eSign Detected:</b> You can freely add, delete, rotate, or reorder pages and download a standard merged PDF (or export as a Portfolio package).`;
+      }
     }
   }
 
@@ -826,6 +1081,12 @@
     document.getElementById("mobile-view-bar").classList.remove("ready");
     document.getElementById("upload-screen").style.display = "flex";
     document.getElementById("upload-status").textContent = "";
+    state.extraDocs = {};
+    state.pagePlan = [];
+    state.thumbCache = {};
+    state.pagePlanDirty = false;
+    state.originalUntouchedBytes = null;
+    state.pdfBytes = null;
     fileInput.value = "";
   }
 
@@ -1558,8 +1819,7 @@
     document.getElementById(id).classList.remove("open");
   }
 
-  async function downloadUpdatedPDF() {
-    if (!state.pdfBytes) return;
+  function buildFieldEditsPayload() {
     const fieldEdits = [];
     state.fields.forEach(f => {
       if (state.erased[f.id]) {
@@ -1587,26 +1847,345 @@
         });
       }
     });
+    return fieldEdits;
+  }
 
+  function triggerBlobDownload(bytes, downloadName) {
+    const blob = new Blob([bytes], { type: "application/pdf" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = downloadName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function downloadUpdatedPDF() {
+    if (!state.pdfBytes) return;
     try {
       const outBytes = await StaticCISEngine.exportUpdatedPdfClient(
         state.pdfBytes,
-        fieldEdits,
+        buildFieldEditsPayload(),
         state.manualAnnotations,
         state.whiteouts,
-        state.textStyle
+        state.textStyle,
+        state.pagePlanDirty ? state.pagePlan : null,
+        state.extraDocs
       );
-      const blob = new Blob([outBytes], { type: "application/pdf" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "Updated_" + state.filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      triggerBlobDownload(outBytes, "Updated_" + state.filename);
     } catch (err) {
       alert("Failed to export updated PDF: " + err.message);
+    }
+  }
+
+  // ==================== Page & Document Organizer ====================
+  const extraDocInput = document.getElementById("extra-doc-input");
+  extraDocInput.addEventListener("change", async (e) => {
+    if (e.target.files && e.target.files.length) {
+      await handleExtraDocsUpload(e.target.files, state.pendingInsertIndex);
+      e.target.value = "";
+      state.pendingInsertIndex = null;
+    }
+  });
+
+  const pagesModalEl = document.getElementById("pages-modal");
+  pagesModalEl.addEventListener("dragover", (e) => {
+    if (pagesModalEl.classList.contains("open")) e.preventDefault();
+  });
+  pagesModalEl.addEventListener("drop", async (e) => {
+    if (!pagesModalEl.classList.contains("open")) return;
+    e.preventDefault();
+    if (e.dataTransfer.files && e.dataTransfer.files.length) {
+      await handleExtraDocsUpload(e.dataTransfer.files, null);
+    }
+  });
+
+  function openPagesModal() {
+    updateESignStatusBanner();
+    renderPagesModal();
+    document.getElementById("pages-modal").classList.add("open");
+  }
+
+  function triggerExtraDocPicker(insertAfterIdx) {
+    state.pendingInsertIndex = insertAfterIdx;
+    extraDocInput.click();
+  }
+
+  async function convertAnyImageFileToPdfBytes(file) {
+    const type = (file.type || "").toLowerCase();
+    const raw = new Uint8Array(await file.arrayBuffer());
+    if (type.includes("png") || type.includes("jpeg") || type.includes("jpg")) {
+      return await StaticCISEngine.imageBytesToPdfBytes(raw, type);
+    }
+    const bmpUrl = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = reject;
+        i.src = bmpUrl;
+      });
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth || img.width;
+      c.height = img.naturalHeight || img.height;
+      c.getContext("2d").drawImage(img, 0, 0);
+      const pngBlob = await new Promise(res => c.toBlob(res, "image/png"));
+      const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
+      return await StaticCISEngine.imageBytesToPdfBytes(pngBytes, "image/png");
+    } finally {
+      URL.revokeObjectURL(bmpUrl);
+    }
+  }
+
+  async function handleExtraDocsUpload(fileList, explicitInsertIdx) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+
+    let insertAt;
+    if (typeof explicitInsertIdx === "number") {
+      insertAt = Math.max(0, Math.min(state.pagePlan.length, explicitInsertIdx + 1));
+    } else {
+      const mode = document.getElementById("insert-pos-select").value;
+      if (mode === "start") insertAt = 0;
+      else if (mode === "after-current") {
+        const idx = state.pagePlan.findIndex(p => p.sourceId === "original" && p.sourcePageIndex === state.currentPage - 1);
+        insertAt = idx >= 0 ? idx + 1 : state.pagePlan.length;
+      } else {
+        insertAt = state.pagePlan.length;
+      }
+    }
+
+    const newPlanItems = [];
+    for (const file of files) {
+      try {
+        const lower = (file.name || "").toLowerCase();
+        const isPdf = (file.type || "").includes("pdf") || lower.endsWith(".pdf");
+        const isImg = (file.type || "").startsWith("image/") || /\.(png|jpe?g|webp)$/i.test(lower);
+        if (!isPdf && !isImg) {
+          alert(`Unsupported file "${file.name}". Please add PDF, JPG, or PNG files.`);
+          continue;
+        }
+        const pdfBytes = isPdf
+          ? new Uint8Array(await file.arrayBuffer())
+          : await convertAnyImageFileToPdfBytes(file);
+        const pdfDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+        const extraId = "ext_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+        state.extraDocs[extraId] = {
+          id: extraId,
+          name: file.name || "Extra_Doc.pdf",
+          pageCount: pdfDoc.numPages,
+          pdfBytes,
+          pdfDoc
+        };
+        for (let p = 0; p < pdfDoc.numPages; p++) {
+          newPlanItems.push({
+            uid: extraId + "_" + p,
+            sourceId: extraId,
+            sourcePageIndex: p,
+            rotation: 0,
+            label: pdfDoc.numPages > 1 ? `${file.name} (p.${p + 1})` : file.name
+          });
+        }
+      } catch (err) {
+        alert(`Could not read "${file.name}": ${err.message}`);
+      }
+    }
+
+    if (newPlanItems.length) {
+      state.pagePlan.splice(insertAt, 0, ...newPlanItems);
+      state.pagePlanDirty = true;
+      updatePagesButtonLabel();
+      renderPagesModal();
+    }
+  }
+
+  async function renderThumbForPlanItem(item, imgEl) {
+    const key = `${item.sourceId}_${item.sourcePageIndex}`;
+    if (state.thumbCache[key]) {
+      imgEl.src = state.thumbCache[key];
+      return;
+    }
+    const srcDoc = item.sourceId === "original"
+      ? state.pdfDoc
+      : (state.extraDocs[item.sourceId] && state.extraDocs[item.sourceId].pdfDoc);
+    if (!srcDoc) return;
+    const page = await srcDoc.getPage(item.sourcePageIndex + 1);
+    const vp = page.getViewport({ scale: 0.35 });
+    const canvas = document.createElement("canvas");
+    canvas.width = vp.width;
+    canvas.height = vp.height;
+    await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+    const url = canvas.toDataURL("image/png");
+    state.thumbCache[key] = url;
+    imgEl.src = url;
+  }
+
+  function renderPagesModal() {
+    const chipsEl = document.getElementById("extra-docs-chips");
+    const extraList = Object.values(state.extraDocs);
+    if (extraList.length) {
+      chipsEl.innerHTML = `<span style="font-size:12px; color:var(--muted);">Attached Docs:</span>` +
+        extraList.map(doc =>
+          `<span class="extra-doc-chip">${escapeHtml(doc.name)} (${doc.pageCount}p) ` +
+          `<button type="button" title="Remove entire document" onclick="removeExtraDoc('${doc.id}')">✕</button></span>`
+        ).join("");
+    } else {
+      chipsEl.innerHTML = `<span style="font-size:12px; color:var(--muted);">No extra docs attached yet. Click <b>+ Add Docs</b> or drag PDF/JPG/PNG files here.</span>`;
+    }
+
+    const grid = document.getElementById("pages-grid");
+    grid.innerHTML = "";
+    state.pagePlan.forEach((item, idx) => {
+      const card = document.createElement("div");
+      card.className = "page-card" + (item.sourceId !== "original" ? " is-extra" : "");
+      card.innerHTML = `
+        <div class="page-card-head">
+          <span>Pg ${idx + 1}</span>
+          ${item.rotation ? `<span style="color:#fcd34d; font-size:10.5px;">↻ ${item.rotation}°</span>` : ""}
+        </div>
+        <div class="page-thumb-wrap">
+          <img alt="Page ${idx + 1}" style="transform:rotate(${item.rotation || 0}deg);" />
+        </div>
+        <div class="page-source-tag" title="${escapeHtml(item.label)}">${escapeHtml(item.label)}</div>
+        <div class="page-card-actions">
+          <button type="button" title="Move Earlier" onclick="movePagePlanItem(${idx}, -1)" ${idx === 0 ? "disabled" : ""}>◀</button>
+          <button type="button" title="Move Later" onclick="movePagePlanItem(${idx}, 1)" ${idx === state.pagePlan.length - 1 ? "disabled" : ""}>▶</button>
+          <button type="button" title="Rotate 90°" onclick="rotatePagePlanItem(${idx})">↻</button>
+          <button type="button" title="Insert Doc After This Page" onclick="triggerExtraDocPicker(${idx})">+</button>
+          <button type="button" class="danger" title="Delete Page" onclick="deletePagePlanItem(${idx})" ${state.pagePlan.length <= 1 ? "disabled" : ""}>✕</button>
+        </div>
+      `;
+      const imgEl = card.querySelector("img");
+      renderThumbForPlanItem(item, imgEl);
+      grid.appendChild(card);
+    });
+
+    const origCount = state.pagePlan.filter(p => p.sourceId === "original").length;
+    const addedPages = state.pagePlan.length - origCount;
+    document.getElementById("pages-plan-summary").textContent =
+      `Total: ${state.pagePlan.length} page(s) (${origCount} from current kit, ${addedPages} from added docs)`;
+  }
+
+  function movePagePlanItem(idx, delta) {
+    const target = idx + delta;
+    if (target < 0 || target >= state.pagePlan.length) return;
+    const [item] = state.pagePlan.splice(idx, 1);
+    state.pagePlan.splice(target, 0, item);
+    state.pagePlanDirty = true;
+    renderPagesModal();
+  }
+
+  function rotatePagePlanItem(idx) {
+    const item = state.pagePlan[idx];
+    if (!item) return;
+    item.rotation = ((item.rotation || 0) + 90) % 360;
+    state.pagePlanDirty = true;
+    renderPagesModal();
+  }
+
+  function deletePagePlanItem(idx) {
+    if (state.pagePlan.length <= 1) {
+      alert("At least 1 page must remain in the document.");
+      return;
+    }
+    state.pagePlan.splice(idx, 1);
+    state.pagePlanDirty = true;
+    updatePagesButtonLabel();
+    renderPagesModal();
+  }
+
+  function removeExtraDoc(extraId) {
+    delete state.extraDocs[extraId];
+    state.pagePlan = state.pagePlan.filter(p => p.sourceId !== extraId);
+    if (!state.pagePlan.length) restoreOriginalPages();
+    state.pagePlanDirty = true;
+    updatePagesButtonLabel();
+    renderPagesModal();
+  }
+
+  function restoreOriginalPages() {
+    const added = state.pagePlan.filter(p => p.sourceId !== "original");
+    const orig = [];
+    for (let i = 0; i < state.pageCount; i++) {
+      orig.push({
+        uid: "orig_" + i + "_" + Math.random().toString(36).slice(2, 6),
+        sourceId: "original",
+        sourcePageIndex: i,
+        rotation: 0,
+        label: `CIS Pg ${i + 1}`,
+      });
+    }
+    state.pagePlan = orig.concat(added);
+    state.pagePlanDirty = added.length > 0;
+    updatePagesButtonLabel();
+    renderPagesModal();
+  }
+
+  function clearExtraDocs() {
+    state.extraDocs = {};
+    state.pagePlan = state.pagePlan.filter(p => p.sourceId === "original");
+    if (!state.pagePlan.length) initPagePlanFromWorkingPdf(state.pageCount);
+    state.pagePlanDirty = state.pagePlan.some((p, i) => p.sourcePageIndex !== i || p.rotation !== 0);
+    updatePagesButtonLabel();
+    renderPagesModal();
+  }
+
+  async function applyPagePlanToWorkspace() {
+    if (!state.pdfBytes || !state.pagePlan.length) return;
+    try {
+      const rebuiltBytes = await StaticCISEngine.exportUpdatedPdfClient(
+        state.pdfBytes,
+        buildFieldEditsPayload(),
+        state.manualAnnotations,
+        state.whiteouts,
+        state.textStyle,
+        state.pagePlan,
+        state.extraDocs
+      );
+      await loadWorkingPdfIntoWorkspace(rebuiltBytes);
+      closeModal("pages-modal");
+    } catch (err) {
+      alert("Failed to apply page changes: " + err.message);
+    }
+  }
+
+  async function downloadMergedFromModal() {
+    if (!state.pdfBytes || !state.pagePlan.length) return;
+    try {
+      const outBytes = await StaticCISEngine.exportUpdatedPdfClient(
+        state.pdfBytes,
+        buildFieldEditsPayload(),
+        state.manualAnnotations,
+        state.whiteouts,
+        state.textStyle,
+        state.pagePlan,
+        state.extraDocs
+      );
+      triggerBlobDownload(outBytes, "Merged_" + state.filename);
+    } catch (err) {
+      alert("Failed to export merged PDF: " + err.message);
+    }
+  }
+
+  async function downloadESignPortfolio() {
+    if (!state.originalUntouchedBytes) return;
+    const extras = Object.values(state.extraDocs);
+    if (!extras.length) {
+      const ok = confirm("No extra documents have been added yet. Export Portfolio with only the untouched original CIS Kit?");
+      if (!ok) return;
+    }
+    try {
+      const outBytes = await StaticCISEngine.exportESignPortfolioClient(
+        state.originalUntouchedBytes,
+        state.originalUntouchedName,
+        extras,
+        state.masterProfile
+      );
+      triggerBlobDownload(outBytes, "eSign_Safe_Portfolio_" + state.originalUntouchedName);
+    } catch (err) {
+      alert("Failed to create PDF Portfolio: " + err.message);
     }
   }
 
