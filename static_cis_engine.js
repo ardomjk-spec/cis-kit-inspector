@@ -1379,7 +1379,165 @@
     }
   }
 
-  async function compressPdfBytesClient(pdfBytes, targetMb = 15.0, onProgress = null) {
+  async function _inflateDeflateBytes(compressedBytes) {
+    if (typeof DecompressionStream === "undefined") return null;
+    try {
+      const ds = new DecompressionStream("deflate");
+      const writer = ds.writable.getWriter();
+      writer.write(compressedBytes);
+      writer.close();
+      const buf = await new Response(ds.readable).arrayBuffer();
+      return new Uint8Array(buf);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function _recompressJpegOrPixelsToJpeg(imgSource, maxDim, quality) {
+    if (typeof document === "undefined") return null;
+    const canvas = document.createElement("canvas");
+    let srcW, srcH;
+    if (imgSource.kind === "jpeg") {
+      const blob = new Blob([imgSource.bytes], { type: "image/jpeg" });
+      const url = URL.createObjectURL(blob);
+      try {
+        const img = await new Promise((resolve, reject) => {
+          const el = new Image();
+          el.onload = () => resolve(el);
+          el.onerror = reject;
+          el.src = url;
+        });
+        srcW = img.naturalWidth || img.width;
+        srcH = img.naturalHeight || img.height;
+        const scale = Math.min(1, maxDim / Math.max(1, srcW, srcH));
+        canvas.width = Math.max(1, Math.round(srcW * scale));
+        canvas.height = Math.max(1, Math.round(srcH * scale));
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    } else {
+      srcW = imgSource.width;
+      srcH = imgSource.height;
+      const tmp = document.createElement("canvas");
+      tmp.width = srcW;
+      tmp.height = srcH;
+      const tctx = tmp.getContext("2d");
+      const imgData = tctx.createImageData(srcW, srcH);
+      const dst = imgData.data;
+      const src = imgSource.pixels;
+      if (imgSource.channels === 3) {
+        for (let i = 0, j = 0; i < src.length; i += 3, j += 4) {
+          dst[j] = src[i];
+          dst[j + 1] = src[i + 1];
+          dst[j + 2] = src[i + 2];
+          dst[j + 3] = 255;
+        }
+      } else {
+        for (let i = 0, j = 0; i < src.length; i++, j += 4) {
+          const g = src[i];
+          dst[j] = g;
+          dst[j + 1] = g;
+          dst[j + 2] = g;
+          dst[j + 3] = 255;
+        }
+      }
+      tctx.putImageData(imgData, 0, 0);
+      const scale = Math.min(1, maxDim / Math.max(1, srcW, srcH));
+      canvas.width = Math.max(1, Math.round(srcW * scale));
+      canvas.height = Math.max(1, Math.round(srcH * scale));
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(tmp, 0, 0, canvas.width, canvas.height);
+    }
+
+    const dataUrl = canvas.toDataURL("image/jpeg", quality);
+    const decoded = dataUrlToBytesAndMime(dataUrl);
+    if (!decoded) return null;
+    return { bytes: decoded.bytes, width: canvas.width, height: canvas.height };
+  }
+
+  async function compressEmbeddedImagesInPdfDoc(pdfDoc, maxDim = 1500, quality = 0.76, onProgress = null) {
+    if (typeof document === "undefined") return 0;
+    const { PDFName, PDFRawStream, PDFArray } = global.PDFLib;
+    const objs = pdfDoc.context.enumerateIndirectObjects();
+    let changed = 0;
+
+    for (let idx = 0; idx < objs.length; idx++) {
+      const [ref, obj] = objs[idx];
+      if (!obj || typeof obj.getContents !== "function" || !obj.dict) continue;
+      if (obj.dict.get(PDFName.of("Subtype")) !== PDFName.of("Image")) continue;
+      if (obj.dict.get(PDFName.of("ImageMask")) || obj.dict.get(PDFName.of("SMask")) || obj.dict.get(PDFName.of("Mask"))) {
+        continue;
+      }
+
+      const wObj = obj.dict.get(PDFName.of("Width"));
+      const hObj = obj.dict.get(PDFName.of("Height"));
+      const width = wObj && typeof wObj.asNumber === "function" ? wObj.asNumber() : 0;
+      const height = hObj && typeof hObj.asNumber === "function" ? hObj.asNumber() : 0;
+      const rawBytes = obj.contents || obj.getContents();
+      if (!width || !height || !rawBytes || (width * height < 120000 && rawBytes.length < 60000)) {
+        continue;
+      }
+
+      let filter = obj.dict.get(PDFName.of("Filter"));
+      if (filter instanceof PDFArray && filter.size() === 1) {
+        filter = filter.get(0);
+      }
+
+      let recompressed = null;
+      try {
+        if (filter === PDFName.of("DCTDecode")) {
+          if (onProgress) onProgress(`Optimizing embedded photo ${changed + 1}...`);
+          recompressed = await _recompressJpegOrPixelsToJpeg({ kind: "jpeg", bytes: rawBytes }, maxDim, quality);
+        } else if (filter === PDFName.of("FlateDecode")) {
+          const dp = obj.dict.get(PDFName.of("DecodeParms"));
+          if (dp) continue;
+          const bpcObj = obj.dict.get(PDFName.of("BitsPerComponent"));
+          const bpc = bpcObj && typeof bpcObj.asNumber === "function" ? bpcObj.asNumber() : 8;
+          if (bpc !== 8) continue;
+          const cs = obj.dict.get(PDFName.of("ColorSpace"));
+          let channels = 0;
+          if (cs === PDFName.of("DeviceRGB")) channels = 3;
+          else if (cs === PDFName.of("DeviceGray")) channels = 1;
+          if (!channels) continue;
+
+          const pixels = await _inflateDeflateBytes(rawBytes);
+          if (!pixels || pixels.length !== width * height * channels) continue;
+          if (onProgress) onProgress(`Optimizing embedded scan ${changed + 1}...`);
+          recompressed = await _recompressJpegOrPixelsToJpeg(
+            { kind: "pixels", pixels, width, height, channels },
+            maxDim,
+            quality
+          );
+        }
+      } catch (_) {
+        recompressed = null;
+      }
+
+      if (recompressed && recompressed.bytes.length < rawBytes.length * 0.92) {
+        const newDict = pdfDoc.context.obj({
+          Type: PDFName.of("XObject"),
+          Subtype: PDFName.of("Image"),
+          Width: recompressed.width,
+          Height: recompressed.height,
+          ColorSpace: PDFName.of("DeviceRGB"),
+          BitsPerComponent: 8,
+          Filter: PDFName.of("DCTDecode"),
+          Length: recompressed.bytes.length,
+        });
+        pdfDoc.context.assign(ref, PDFRawStream.of(newDict, recompressed.bytes));
+        changed++;
+      }
+    }
+    return changed;
+  }
+
+  async function compressPdfBytesClient(pdfBytes, targetMb = 15.0, onProgress = null, allowRasterize = false) {
     if (!targetMb || targetMb <= 0 || !pdfBytes || !pdfBytes.length) {
       return pdfBytes;
     }
@@ -1391,20 +1549,38 @@
     const { PDFDocument } = global.PDFLib;
     let best = pdfBytes;
 
-    // Pass 1: Lossless object-stream repack
+    // Pass 1: Lossless object-stream repack (100% original quality)
     try {
       const repackedDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
       const repacked = await repackedDoc.save({ useObjectStreams: true });
       if (repacked.length < best.length) best = repacked;
       if (best.length <= targetBytes) return best;
     } catch (_) {
-      // Continue to raster pass if lossless repack fails
+      // Continue to image-only optimization
     }
 
-    if (!global.pdfjsLib || typeof document === "undefined") {
+    // Pass 2: Vector-preserving embedded image compression (keeps ALL vector text crisp)
+    for (const [maxDim, quality] of [[1600, 0.78], [1350, 0.65], [1100, 0.52]]) {
+      try {
+        const imgDoc = await PDFDocument.load(best, { ignoreEncryption: true });
+        const changed = await compressEmbeddedImagesInPdfDoc(imgDoc, maxDim, quality, onProgress);
+        if (changed > 0) {
+          const candidate = await imgDoc.save({ useObjectStreams: true });
+          if (candidate.length < best.length) best = candidate;
+          if (best.length <= targetBytes) return best;
+        } else {
+          break;
+        }
+      } catch (_) {
+        break;
+      }
+    }
+
+    if (!allowRasterize || !global.pdfjsLib || typeof document === "undefined") {
       return best;
     }
 
+    // Pass 3 (Opt-in only): Full-page raster JPEG fallback
     const loadingTask = global.pdfjsLib.getDocument({ data: pdfBytes.slice() });
     const srcDoc = await loadingTask.promise;
     const numPages = srcDoc.numPages || 1;
@@ -1427,7 +1603,7 @@
       const outDoc = await PDFDocument.create();
       for (let pg = 1; pg <= numPages; pg++) {
         if (onProgress) {
-          onProgress(`Compressing PDF (pass ${pIdx - startIdx + 1}, page ${pg}/${numPages})...`);
+          onProgress(`Raster-compressing PDF (pass ${pIdx - startIdx + 1}, page ${pg}/${numPages})...`);
         }
         const page = await srcDoc.getPage(pg);
         const vp1 = page.getViewport({ scale: 1.0 });
@@ -1510,7 +1686,8 @@
     extraDocsMap = null,
     imageStamps = [],
     targetMb = null,
-    onProgress = null
+    onProgress = null,
+    allowRasterize = false
   ) {
     const useStreams = Boolean(targetMb && targetMb > 0);
     let outBytes = await _assembleUpdatedPdfBytes(
@@ -1534,7 +1711,13 @@
       return outBytes;
     }
 
-    // Try compressing heavy extra docs first so original CIS vector text stays crisp
+    // Pass 1 & 2: Lossless repack + vector-preserving embedded image optimization
+    outBytes = await compressPdfBytesClient(outBytes, targetMb, onProgress, false);
+    if (outBytes.length <= targetBytes || !allowRasterize) {
+      return outBytes;
+    }
+
+    // Pass 3 (opt-in only): Compress heavy extra docs first before touching CIS pages
     if (pagePlan && pagePlan.length && extraDocsMap) {
       const usedExtraIds = [...new Set(pagePlan.filter((p) => p.sourceId !== "original").map((p) => p.sourceId))];
       const heavyIds = usedExtraIds.filter((id) => extraDocsMap[id] && extraDocsMap[id].pdfBytes && extraDocsMap[id].pdfBytes.length > 350000);
@@ -1543,7 +1726,7 @@
         const budgetPerDocMb = Math.max(0.3, (targetMb * 0.65) / heavyIds.length);
         for (const eid of heavyIds) {
           if (onProgress) onProgress(`Compressing attached doc "${extraDocsMap[eid].name}"...`);
-          const cBytes = await compressPdfBytesClient(extraDocsMap[eid].pdfBytes, budgetPerDocMb, onProgress);
+          const cBytes = await compressPdfBytesClient(extraDocsMap[eid].pdfBytes, budgetPerDocMb, onProgress, true);
           compressedExtras[eid] = { ...extraDocsMap[eid], pdfBytes: cBytes };
         }
         const hybridBytes = await _assembleUpdatedPdfBytes(
@@ -1562,7 +1745,7 @@
       }
     }
 
-    return await compressPdfBytesClient(outBytes, targetMb, onProgress);
+    return await compressPdfBytesClient(outBytes, targetMb, onProgress, true);
   }
 
   function sanitizePdfFilename(name, index) {
