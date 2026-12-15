@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261214c"></script>
+  <script src="static_cis_engine.js?v=20261215a"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -698,7 +698,13 @@
     <button id="move-mode-btn" onclick="toggleMoveBoxMode()">Move Boxes: OFF</button>
     <button id="erase-mode-btn" onclick="toggleEraseMode()">Eraser / Whiteout: OFF</button>
     <button onclick="openReportModal()">Candidate Discrepancy Msg</button>
-    <button class="success" onclick="downloadUpdatedPDF()">Download Updated PDF</button>
+    <select id="compress-target-select" onchange="syncCompressTarget(this.value)" title="Target max PDF size on download" style="background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:7px; padding:6px 8px; font-size:12.5px;">
+      <option value="5" selected>Size: &le; 5 MB</option>
+      <option value="3">Size: &le; 3 MB</option>
+      <option value="2">Size: &le; 2 MB</option>
+      <option value="0">Size: Original</option>
+    </select>
+    <button id="download-updated-btn" class="success" onclick="downloadUpdatedPDF()">Download Updated PDF</button>
   </div>
 </header>
 
@@ -857,9 +863,15 @@
     <div class="modal-row" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:10px;">
       <span id="pages-plan-summary" style="font-size:12px; color:var(--muted);"></span>
       <div class="modal-row" style="margin-left:auto;">
+        <select id="modal-compress-target-select" onchange="syncCompressTarget(this.value)" title="Target max PDF size on download" style="background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:7px; padding:6px 8px; font-size:12.5px;">
+          <option value="5" selected>Size: &le; 5 MB</option>
+          <option value="3">Size: &le; 3 MB</option>
+          <option value="2">Size: &le; 2 MB</option>
+          <option value="0">Size: Original</option>
+        </select>
         <button type="button" onclick="applyPagePlanToWorkspace()">Apply to Editor</button>
-        <button type="button" class="primary" onclick="downloadMergedFromModal()" title="Creates one flat PDF with your added/deleted/reordered pages (requires re-eSign if original was eSigned)">Download Merged PDF (For Re-eSign)</button>
-        <button type="button" class="success" onclick="downloadESignPortfolio()" title="Bundles the untouched original signed CIS PDF + extra docs into one Adobe PDF Portfolio so original eSign stays VALID">Download eSign-Safe Portfolio (.pdf)</button>
+        <button type="button" id="modal-merge-btn" class="primary" onclick="downloadMergedFromModal()" title="Creates one flat PDF with your added/deleted/reordered pages (requires re-eSign if original was eSigned)">Download Merged PDF (For Re-eSign)</button>
+        <button type="button" id="modal-portfolio-btn" class="success" onclick="downloadESignPortfolio()" title="Bundles the untouched original signed CIS PDF + extra docs into one Adobe PDF Portfolio so original eSign stays VALID">Download eSign-Safe Portfolio (.pdf)</button>
       </div>
     </div>
   </div>
@@ -1993,9 +2005,30 @@
     URL.revokeObjectURL(url);
   }
 
+  function getCompressTargetMb() {
+    const sel = document.getElementById("compress-target-select");
+    const v = sel ? parseFloat(sel.value) : 5;
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  }
+
+  function syncCompressTarget(val) {
+    const s1 = document.getElementById("compress-target-select");
+    const s2 = document.getElementById("modal-compress-target-select");
+    if (s1) s1.value = val;
+    if (s2) s2.value = val;
+  }
+
+  function formatMb(bytesLen) {
+    return (bytesLen / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
   async function downloadUpdatedPDF() {
     if (!state.pdfBytes) return;
+    const btn = document.getElementById("download-updated-btn");
+    const origText = btn ? btn.textContent : "";
+    const targetMb = getCompressTargetMb();
     try {
+      if (btn) btn.disabled = true;
       const outBytes = await StaticCISEngine.exportUpdatedPdfClient(
         state.pdfBytes,
         buildFieldEditsPayload(),
@@ -2004,11 +2037,22 @@
         state.textStyle,
         state.pagePlanDirty ? state.pagePlan : null,
         state.extraDocs,
-        state.imageStamps
+        state.imageStamps,
+        targetMb,
+        (msg) => { if (btn) btn.textContent = msg; }
       );
       triggerBlobDownload(outBytes, "Updated_" + state.filename);
+      const note = document.getElementById("esign-note");
+      if (note) {
+        note.textContent = `Downloaded Updated_${state.filename} (${formatMb(outBytes.length)}).`;
+      }
     } catch (err) {
       alert("Failed to export updated PDF: " + err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
     }
   }
 
@@ -2121,9 +2165,6 @@
   async function convertAnyImageFileToPdfBytes(file) {
     const type = (file.type || "").toLowerCase();
     const raw = new Uint8Array(await file.arrayBuffer());
-    if (type.includes("png") || type.includes("jpeg") || type.includes("jpg")) {
-      return await StaticCISEngine.imageBytesToPdfBytes(raw, type);
-    }
     const bmpUrl = URL.createObjectURL(file);
     try {
       const img = await new Promise((resolve, reject) => {
@@ -2132,13 +2173,23 @@
         i.onerror = reject;
         i.src = bmpUrl;
       });
+      const natW = img.naturalWidth || img.width;
+      const natH = img.naturalHeight || img.height;
+      if ((type.includes("jpeg") || type.includes("jpg")) && Math.max(natW, natH) <= 1600 && raw.length <= 450000) {
+        return await StaticCISEngine.imageBytesToPdfBytes(raw, "image/jpeg");
+      }
+      const maxDim = 1500;
+      const scale = Math.min(1, maxDim / Math.max(1, natW, natH));
       const c = document.createElement("canvas");
-      c.width = img.naturalWidth || img.width;
-      c.height = img.naturalHeight || img.height;
-      c.getContext("2d").drawImage(img, 0, 0);
-      const pngBlob = await new Promise(res => c.toBlob(res, "image/png"));
-      const pngBytes = new Uint8Array(await pngBlob.arrayBuffer());
-      return await StaticCISEngine.imageBytesToPdfBytes(pngBytes, "image/png");
+      c.width = Math.max(1, Math.round(natW * scale));
+      c.height = Math.max(1, Math.round(natH * scale));
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(img, 0, 0, c.width, c.height);
+      const jpgBlob = await new Promise(res => c.toBlob(res, "image/jpeg", 0.8));
+      const jpgBytes = new Uint8Array(await jpgBlob.arrayBuffer());
+      return await StaticCISEngine.imageBytesToPdfBytes(jpgBytes, "image/jpeg");
     } finally {
       URL.revokeObjectURL(bmpUrl);
     }
@@ -2359,7 +2410,12 @@
 
   async function downloadMergedFromModal() {
     if (!state.pdfBytes || !state.pagePlan.length) return;
+    const btn = document.getElementById("modal-merge-btn");
+    const summaryEl = document.getElementById("pages-plan-summary");
+    const origText = btn ? btn.textContent : "";
+    const targetMb = getCompressTargetMb();
     try {
+      if (btn) btn.disabled = true;
       const outBytes = await StaticCISEngine.exportUpdatedPdfClient(
         state.pdfBytes,
         buildFieldEditsPayload(),
@@ -2368,11 +2424,19 @@
         state.textStyle,
         state.pagePlan,
         state.extraDocs,
-        state.imageStamps
+        state.imageStamps,
+        targetMb,
+        (msg) => { if (summaryEl) summaryEl.textContent = msg; }
       );
       triggerBlobDownload(outBytes, "Merged_" + state.filename);
+      if (summaryEl) summaryEl.textContent = `Exported Merged PDF: ${formatMb(outBytes.length)}`;
     } catch (err) {
       alert("Failed to export merged PDF: " + err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
     }
   }
 
@@ -2383,16 +2447,33 @@
       const ok = confirm("No extra documents have been added yet. Export Portfolio with only the untouched original CIS Kit?");
       if (!ok) return;
     }
+    const btn = document.getElementById("modal-portfolio-btn");
+    const summaryEl = document.getElementById("pages-plan-summary");
+    const origText = btn ? btn.textContent : "";
+    const targetMb = getCompressTargetMb();
     try {
+      if (btn) btn.disabled = true;
       const outBytes = await StaticCISEngine.exportESignPortfolioClient(
         state.originalUntouchedBytes,
         state.originalUntouchedName,
         extras,
-        state.masterProfile
+        state.masterProfile,
+        targetMb,
+        (msg) => { if (summaryEl) summaryEl.textContent = msg; }
       );
       triggerBlobDownload(outBytes, "eSign_Safe_Portfolio_" + state.originalUntouchedName);
+      let msg = `Exported eSign-Safe Portfolio: ${formatMb(outBytes.length)}`;
+      if (targetMb > 0 && outBytes.length > targetMb * 1024 * 1024) {
+        msg += ` (Original untouched signed CIS alone is ${formatMb(state.originalUntouchedBytes.length)})`;
+      }
+      if (summaryEl) summaryEl.textContent = msg;
     } catch (err) {
       alert("Failed to create PDF Portfolio: " + err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
     }
   }
 
