@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261215a"></script>
+  <script src="static_cis_engine.js?v=20261215b"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -699,7 +699,9 @@
     <button id="erase-mode-btn" onclick="toggleEraseMode()">Eraser / Whiteout: OFF</button>
     <button onclick="openReportModal()">Candidate Discrepancy Msg</button>
     <select id="compress-target-select" onchange="syncCompressTarget(this.value)" title="Target max PDF size on download" style="background:var(--panel-2); color:var(--text); border:1px solid var(--border); border-radius:7px; padding:6px 8px; font-size:12.5px;">
-      <option value="5" selected>Size: &le; 5 MB</option>
+      <option value="15" selected>Size: &le; 15 MB</option>
+      <option value="10">Size: &le; 10 MB</option>
+      <option value="5">Size: &le; 5 MB</option>
       <option value="3">Size: &le; 3 MB</option>
       <option value="2">Size: &le; 2 MB</option>
       <option value="0">Size: Original</option>
@@ -864,7 +866,9 @@
       <span id="pages-plan-summary" style="font-size:12px; color:var(--muted);"></span>
       <div class="modal-row" style="margin-left:auto;">
         <select id="modal-compress-target-select" onchange="syncCompressTarget(this.value)" title="Target max PDF size on download" style="background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:7px; padding:6px 8px; font-size:12.5px;">
-          <option value="5" selected>Size: &le; 5 MB</option>
+          <option value="15" selected>Size: &le; 15 MB</option>
+          <option value="10">Size: &le; 10 MB</option>
+          <option value="5">Size: &le; 5 MB</option>
           <option value="3">Size: &le; 3 MB</option>
           <option value="2">Size: &le; 2 MB</option>
           <option value="0">Size: Original</option>
@@ -2007,7 +2011,7 @@
 
   function getCompressTargetMb() {
     const sel = document.getElementById("compress-target-select");
-    const v = sel ? parseFloat(sel.value) : 5;
+    const v = sel ? parseFloat(sel.value) : 15;
     return Number.isFinite(v) && v > 0 ? v : 0;
   }
 
