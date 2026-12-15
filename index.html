@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261215b"></script>
+  <script src="static_cis_engine.js?v=20261215c"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -865,6 +865,9 @@
     <div class="modal-row" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:10px;">
       <span id="pages-plan-summary" style="font-size:12px; color:var(--muted);"></span>
       <div class="modal-row" style="margin-left:auto;">
+        <label style="font-size:11.5px; color:var(--muted); display:flex; align-items:center; gap:5px; cursor:pointer;" title="Unchecked keeps original crisp text quality. Check only if file is still over limit.">
+          <input type="checkbox" id="force-raster-check" /> Force under limit
+        </label>
         <select id="modal-compress-target-select" onchange="syncCompressTarget(this.value)" title="Target max PDF size on download" style="background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:7px; padding:6px 8px; font-size:12.5px;">
           <option value="15" selected>Size: &le; 15 MB</option>
           <option value="10">Size: &le; 10 MB</option>
@@ -2026,11 +2029,17 @@
     return (bytesLen / (1024 * 1024)).toFixed(2) + " MB";
   }
 
+  function getAllowRasterize() {
+    const cb = document.getElementById("force-raster-check");
+    return Boolean(cb && cb.checked);
+  }
+
   async function downloadUpdatedPDF() {
     if (!state.pdfBytes) return;
     const btn = document.getElementById("download-updated-btn");
     const origText = btn ? btn.textContent : "";
     const targetMb = getCompressTargetMb();
+    const allowRaster = getAllowRasterize();
     try {
       if (btn) btn.disabled = true;
       const outBytes = await StaticCISEngine.exportUpdatedPdfClient(
@@ -2043,12 +2052,17 @@
         state.extraDocs,
         state.imageStamps,
         targetMb,
-        (msg) => { if (btn) btn.textContent = msg; }
+        (msg) => { if (btn) btn.textContent = msg; },
+        allowRaster
       );
       triggerBlobDownload(outBytes, "Updated_" + state.filename);
       const note = document.getElementById("esign-note");
       if (note) {
-        note.textContent = `Downloaded Updated_${state.filename} (${formatMb(outBytes.length)}).`;
+        let msg = `Downloaded Updated_${state.filename} (${formatMb(outBytes.length)}).`;
+        if (targetMb > 0 && outBytes.length > targetMb * 1024 * 1024 && !allowRaster) {
+          msg += ` Kept crisp original text.`;
+        }
+        note.textContent = msg;
       }
     } catch (err) {
       alert("Failed to export updated PDF: " + err.message);
@@ -2418,6 +2432,7 @@
     const summaryEl = document.getElementById("pages-plan-summary");
     const origText = btn ? btn.textContent : "";
     const targetMb = getCompressTargetMb();
+    const allowRaster = getAllowRasterize();
     try {
       if (btn) btn.disabled = true;
       const outBytes = await StaticCISEngine.exportUpdatedPdfClient(
@@ -2430,10 +2445,17 @@
         state.extraDocs,
         state.imageStamps,
         targetMb,
-        (msg) => { if (summaryEl) summaryEl.textContent = msg; }
+        (msg) => { if (summaryEl) summaryEl.textContent = msg; },
+        allowRaster
       );
       triggerBlobDownload(outBytes, "Merged_" + state.filename);
-      if (summaryEl) summaryEl.textContent = `Exported Merged PDF: ${formatMb(outBytes.length)}`;
+      if (summaryEl) {
+        let msg = `Exported Merged PDF: ${formatMb(outBytes.length)}`;
+        if (targetMb > 0 && outBytes.length > targetMb * 1024 * 1024 && !allowRaster) {
+          msg += ` (Kept crisp original text; check "Force under limit" to shrink further)`;
+        }
+        summaryEl.textContent = msg;
+      }
     } catch (err) {
       alert("Failed to export merged PDF: " + err.message);
     } finally {
