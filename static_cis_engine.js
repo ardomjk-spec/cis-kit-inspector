@@ -1379,7 +1379,7 @@
     }
   }
 
-  async function compressPdfBytesClient(pdfBytes, targetMb = 5.0, onProgress = null) {
+  async function compressPdfBytesClient(pdfBytes, targetMb = 15.0, onProgress = null) {
     if (!targetMb || targetMb <= 0 || !pdfBytes || !pdfBytes.length) {
       return pdfBytes;
     }
