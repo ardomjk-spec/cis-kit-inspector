@@ -1379,22 +1379,99 @@
     }
   }
 
-  async function exportUpdatedPdfClient(
+  async function compressPdfBytesClient(pdfBytes, targetMb = 5.0, onProgress = null) {
+    if (!targetMb || targetMb <= 0 || !pdfBytes || !pdfBytes.length) {
+      return pdfBytes;
+    }
+    const targetBytes = Math.max(100000, Math.floor(targetMb * 1024 * 1024 * 0.96));
+    if (pdfBytes.length <= targetBytes) {
+      return pdfBytes;
+    }
+
+    const { PDFDocument } = global.PDFLib;
+    let best = pdfBytes;
+
+    // Pass 1: Lossless object-stream repack
+    try {
+      const repackedDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+      const repacked = await repackedDoc.save({ useObjectStreams: true });
+      if (repacked.length < best.length) best = repacked;
+      if (best.length <= targetBytes) return best;
+    } catch (_) {
+      // Continue to raster pass if lossless repack fails
+    }
+
+    if (!global.pdfjsLib || typeof document === "undefined") {
+      return best;
+    }
+
+    const loadingTask = global.pdfjsLib.getDocument({ data: pdfBytes.slice() });
+    const srcDoc = await loadingTask.promise;
+    const numPages = srcDoc.numPages || 1;
+    const bytesPerPage = targetBytes / numPages;
+
+    const allPresets = [
+      { scale: 1.5, quality: 0.72 },
+      { scale: 1.3, quality: 0.6 },
+      { scale: 1.15, quality: 0.5 },
+      { scale: 1.0, quality: 0.42 },
+      { scale: 0.85, quality: 0.34 },
+      { scale: 0.72, quality: 0.28 },
+    ];
+    let startIdx = 0;
+    if (bytesPerPage < 120000) startIdx = 2;
+    else if (bytesPerPage < 240000) startIdx = 1;
+
+    for (let pIdx = startIdx; pIdx < allPresets.length; pIdx++) {
+      const preset = allPresets[pIdx];
+      const outDoc = await PDFDocument.create();
+      for (let pg = 1; pg <= numPages; pg++) {
+        if (onProgress) {
+          onProgress(`Compressing PDF (pass ${pIdx - startIdx + 1}, page ${pg}/${numPages})...`);
+        }
+        const page = await srcDoc.getPage(pg);
+        const vp1 = page.getViewport({ scale: 1.0 });
+        const vp = page.getViewport({ scale: preset.scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(vp.width));
+        canvas.height = Math.max(1, Math.round(vp.height));
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport: vp }).promise;
+
+        const jpgDataUrl = canvas.toDataURL("image/jpeg", preset.quality);
+        const decoded = dataUrlToBytesAndMime(jpgDataUrl);
+        if (!decoded) continue;
+        const jpgImg = await outDoc.embedJpg(decoded.bytes);
+        const outPage = outDoc.addPage([vp1.width, vp1.height]);
+        outPage.drawImage(jpgImg, { x: 0, y: 0, width: vp1.width, height: vp1.height });
+      }
+      const candidate = await outDoc.save({ useObjectStreams: true });
+      if (candidate.length < best.length) best = candidate;
+      if (best.length <= targetBytes) break;
+    }
+
+    return best;
+  }
+
+  async function _assembleUpdatedPdfBytes(
     originalBytes,
     fieldEdits,
     manualAnnotations,
-    whiteouts = [],
-    textStyle = "match",
-    pagePlan = null,
-    extraDocsMap = null,
-    imageStamps = []
+    whiteouts,
+    textStyle,
+    pagePlan,
+    extraDocsMap,
+    imageStamps,
+    useObjectStreams = true
   ) {
     const { PDFDocument, degrees } = global.PDFLib;
     const pdfDoc = await PDFDocument.load(originalBytes, { ignoreEncryption: true });
     await applyEditsToPdfDoc(pdfDoc, fieldEdits, manualAnnotations, whiteouts, textStyle, imageStamps);
 
     if (!pagePlan || !pagePlan.length) {
-      return await pdfDoc.save();
+      return await pdfDoc.save({ useObjectStreams });
     }
 
     const outDoc = await PDFDocument.create();
@@ -1420,7 +1497,72 @@
       outDoc.addPage(copied);
     }
 
-    return await outDoc.save();
+    return await outDoc.save({ useObjectStreams });
+  }
+
+  async function exportUpdatedPdfClient(
+    originalBytes,
+    fieldEdits,
+    manualAnnotations,
+    whiteouts = [],
+    textStyle = "match",
+    pagePlan = null,
+    extraDocsMap = null,
+    imageStamps = [],
+    targetMb = null,
+    onProgress = null
+  ) {
+    const useStreams = Boolean(targetMb && targetMb > 0);
+    let outBytes = await _assembleUpdatedPdfBytes(
+      originalBytes,
+      fieldEdits,
+      manualAnnotations,
+      whiteouts,
+      textStyle,
+      pagePlan,
+      extraDocsMap,
+      imageStamps,
+      useStreams
+    );
+
+    if (!targetMb || targetMb <= 0) {
+      return outBytes;
+    }
+
+    const targetBytes = Math.max(100000, Math.floor(targetMb * 1024 * 1024 * 0.96));
+    if (outBytes.length <= targetBytes) {
+      return outBytes;
+    }
+
+    // Try compressing heavy extra docs first so original CIS vector text stays crisp
+    if (pagePlan && pagePlan.length && extraDocsMap) {
+      const usedExtraIds = [...new Set(pagePlan.filter((p) => p.sourceId !== "original").map((p) => p.sourceId))];
+      const heavyIds = usedExtraIds.filter((id) => extraDocsMap[id] && extraDocsMap[id].pdfBytes && extraDocsMap[id].pdfBytes.length > 350000);
+      if (heavyIds.length) {
+        const compressedExtras = { ...extraDocsMap };
+        const budgetPerDocMb = Math.max(0.3, (targetMb * 0.65) / heavyIds.length);
+        for (const eid of heavyIds) {
+          if (onProgress) onProgress(`Compressing attached doc "${extraDocsMap[eid].name}"...`);
+          const cBytes = await compressPdfBytesClient(extraDocsMap[eid].pdfBytes, budgetPerDocMb, onProgress);
+          compressedExtras[eid] = { ...extraDocsMap[eid], pdfBytes: cBytes };
+        }
+        const hybridBytes = await _assembleUpdatedPdfBytes(
+          originalBytes,
+          fieldEdits,
+          manualAnnotations,
+          whiteouts,
+          textStyle,
+          pagePlan,
+          compressedExtras,
+          imageStamps,
+          true
+        );
+        if (hybridBytes.length < outBytes.length) outBytes = hybridBytes;
+        if (outBytes.length <= targetBytes) return outBytes;
+      }
+    }
+
+    return await compressPdfBytesClient(outBytes, targetMb, onProgress);
   }
 
   function sanitizePdfFilename(name, index) {
@@ -1430,7 +1572,14 @@
     return prefix + base;
   }
 
-  async function exportESignPortfolioClient(originalUntouchedBytes, originalFilename, extraDocsList, masterProfile = {}) {
+  async function exportESignPortfolioClient(
+    originalUntouchedBytes,
+    originalFilename,
+    extraDocsList,
+    masterProfile = {},
+    targetMb = null,
+    onProgress = null
+  ) {
     const { PDFDocument, PDFName, StandardFonts, rgb } = global.PDFLib;
     const portfolioDoc = await PDFDocument.create();
     const fontBold = await portfolioDoc.embedFont(StandardFonts.HelveticaBold);
@@ -1498,16 +1647,28 @@
       { fileName: origAttachName, role: "Original CIS Kit (Untouched, eSign Preserved)" },
     ];
 
+    const validExtras = (extraDocsList || []).filter((d) => d && d.pdfBytes);
+    let perExtraBudgetMb = null;
+    if (targetMb && targetMb > 0 && validExtras.length) {
+      const targetBytes = Math.floor(targetMb * 1024 * 1024 * 0.94);
+      const remainingBytes = Math.max(350000, targetBytes - originalUntouchedBytes.length - 45000);
+      perExtraBudgetMb = Math.max(0.25, remainingBytes / validExtras.length / (1024 * 1024));
+    }
+
     const usedNames = new Set([origAttachName.toLowerCase()]);
-    for (let i = 0; i < (extraDocsList || []).length; i++) {
-      const docItem = extraDocsList[i];
-      if (!docItem || !docItem.pdfBytes) continue;
+    for (let i = 0; i < validExtras.length; i++) {
+      const docItem = validExtras[i];
       let attachName = sanitizePdfFilename(docItem.name || `Extra_Doc_${i + 1}.pdf`, i + 2);
       while (usedNames.has(attachName.toLowerCase())) {
         attachName = attachName.replace(/\.pdf$/i, `_${i + 2}.pdf`);
       }
       usedNames.add(attachName.toLowerCase());
-      await portfolioDoc.attach(docItem.pdfBytes, attachName, {
+      let attachBytes = docItem.pdfBytes;
+      if (perExtraBudgetMb !== null) {
+        if (onProgress) onProgress(`Compressing "${docItem.name}" for Portfolio...`);
+        attachBytes = await compressPdfBytesClient(attachBytes, perExtraBudgetMb, onProgress);
+      }
+      await portfolioDoc.attach(attachBytes, attachName, {
         mimeType: "application/pdf",
         description: `Supporting Document: ${sanitizeWinAnsi(docItem.name || attachName)}`,
       });
@@ -1538,6 +1699,7 @@
     buildDiscrepancyMessage,
     detectDigitalSignatures,
     imageBytesToPdfBytes,
+    compressPdfBytesClient,
     exportUpdatedPdfClient,
     exportESignPortfolioClient,
   };
