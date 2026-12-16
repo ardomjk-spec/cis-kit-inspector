@@ -96,8 +96,16 @@
           const tx = item.transform[4];
           const ty = item.transform[5];
           const fh = Math.hypot(item.transform[2], item.transform[3]) || item.height || 9;
-          const totalW = Math.abs(item.width || 0);
-          const yBase = vp.height - ty;
+          const rawW = item.width || 0;
+          const [vx0, vy0] = typeof vp.convertToViewportPoint === "function"
+            ? vp.convertToViewportPoint(tx, ty)
+            : [tx, vp.height - ty];
+          const [vx1] = typeof vp.convertToViewportPoint === "function"
+            ? vp.convertToViewportPoint(tx + rawW, ty)
+            : [tx + rawW, vy0];
+          const totalW = Math.abs(vx1 - vx0) || Math.abs(rawW);
+          const baseVx = Math.min(vx0, vx1);
+          const yBase = vy0;
           const y0 = yBase - fh * 0.85;
           const y1 = yBase + fh * 0.15;
 
@@ -107,8 +115,8 @@
           while ((match = regex.exec(str)) !== null) {
             const startRatio = match.index / totalLen;
             const endRatio = (match.index + match[0].length) / totalLen;
-            const wx0 = tx + startRatio * totalW;
-            const wx1 = tx + endRatio * totalW;
+            const wx0 = baseVx + startRatio * totalW;
+            const wx1 = baseVx + endRatio * totalW;
             words.push({
               x0: wx0,
               y0: y0,
@@ -213,20 +221,62 @@
       return norm(raw);
     }
 
+    pageScale(pageNum) {
+      const meta = this.pagesMeta[pageNum - 1] || { width: 595, height: 842 };
+      const w = meta.width || 595;
+      const h = meta.height || 842;
+      return { sx: w / 595.0, sy: h / 842.0, width: w, height: h };
+    }
+
+    scaleRect(pageNum, rect, shift = null) {
+      const { sx, sy } = this.pageScale(pageNum);
+      const dx = shift ? shift.dx : 0;
+      const dy = shift ? shift.dy : 0;
+      return [rect[0] * sx + dx, rect[1] * sy + dy, rect[2] * sx + dx, rect[3] * sy + dy];
+    }
+
+    scalePt(pageNum, pt, shift = null) {
+      const { sx, sy } = this.pageScale(pageNum);
+      const dx = shift ? shift.dx : 0;
+      const dy = shift ? shift.dy : 0;
+      return [pt[0] * sx + dx, pt[1] * sy + dy];
+    }
+
+    getPageAnchorShift(pageNum, refs) {
+      const { sx, sy } = this.pageScale(pageNum);
+      for (const [phrases, refX, refY] of refs) {
+        const anchor = this.findAnchor(pageNum, phrases, { yMin: 0, yMax: 900 });
+        if (anchor) {
+          const dx = anchor.x0 - refX * sx;
+          const dy = anchor.y0 - refY * sy;
+          if (Math.abs(dx) <= 65 && Math.abs(dy) <= 110) {
+            return { dx, dy };
+          }
+        }
+      }
+      return { dx: 0, dy: 0 };
+    }
+
     rightOf(pageNum, phrases, opts = {}) {
-      const width = opts.width ?? 160;
-      const height = opts.height ?? 16;
-      const dx = opts.dx ?? 4;
-      const dy = opts.dy ?? -2;
-      const fallback = opts.fallback ?? [100, 100, 260, 116];
-      const anchor = this.findAnchor(pageNum, phrases, opts);
+      const { sx, sy, width: pageW } = this.pageScale(pageNum);
+      const width = (opts.width ?? 160) * sx;
+      const height = (opts.height ?? 16) * sy;
+      const dx = (opts.dx ?? 4) * sx;
+      const dy = (opts.dy ?? -2) * sy;
+      const scaledOpts = {
+        ...opts,
+        yMin: opts.yMin !== undefined ? Math.max(0, opts.yMin * sy - 25) : 0,
+        yMax: opts.yMax !== undefined ? opts.yMax * sy + 25 : 950,
+      };
+      const fallback = this.scaleRect(pageNum, opts.fallback ?? [100, 100, 260, 116]);
+      const anchor = this.findAnchor(pageNum, phrases, scaledOpts);
       let rect;
       if (!anchor) {
         rect = fallback;
       } else {
         const x0 = anchor.x1 + dx;
         const y0 = anchor.y0 + dy;
-        rect = [x0, y0, Math.min(570, x0 + width), y0 + height];
+        rect = [x0, y0, Math.min(pageW - 20, x0 + width), y0 + height];
       }
       const val = this.textInRect(pageNum, rect, opts.excludePhrases);
       const pt = [rect[0] + 2, rect[3] - 4];
@@ -234,32 +284,131 @@
     }
 
     below(pageNum, phrases, opts = {}) {
-      const width = opts.width ?? 200;
-      const height = opts.height ?? 18;
-      const dx = opts.dx ?? 0;
-      const dy = opts.dy ?? 2;
-      const fallback = opts.fallback ?? [100, 100, 300, 118];
-      const anchor = this.findAnchor(pageNum, phrases, opts);
+      const { sx, sy, width: pageW } = this.pageScale(pageNum);
+      const width = (opts.width ?? 200) * sx;
+      const height = (opts.height ?? 18) * sy;
+      const dx = (opts.dx ?? 0) * sx;
+      const dy = (opts.dy ?? 2) * sy;
+      const scaledOpts = {
+        ...opts,
+        yMin: opts.yMin !== undefined ? Math.max(0, opts.yMin * sy - 25) : 0,
+        yMax: opts.yMax !== undefined ? opts.yMax * sy + 25 : 950,
+      };
+      const fallback = this.scaleRect(pageNum, opts.fallback ?? [100, 100, 300, 118]);
+      const anchor = this.findAnchor(pageNum, phrases, scaledOpts);
       let rect;
       if (!anchor) {
         rect = fallback;
       } else {
         const x0 = anchor.x0 + dx;
         const y0 = anchor.y1 + dy;
-        rect = [x0, y0, Math.min(570, x0 + width), y0 + height];
+        rect = [x0, y0, Math.min(pageW - 20, x0 + width), y0 + height];
       }
       const val = this.textInRect(pageNum, rect, opts.excludePhrases);
       const pt = [rect[0] + 2, rect[3] - 4];
       return { val, rect, pt };
     }
 
+    _classifyArdomPage(upperText) {
+      const t = upperText || "";
+      if (!t.trim()) return null;
+      if (
+        t.includes("CANDIDATE PERSONAL INFORMATION") ||
+        t.includes("CANDIDATE INFORMATION SHEET") ||
+        (t.includes("NAME: (IN BLOCK LETTERS)") && (t.includes("DOMICILE STATE") || t.includes("FATHER'S NAME")))
+      ) return 1;
+      if (
+        (t.includes("FAMILY") || t.includes("EDUCATIONAL") || t.includes("ACADEMIC")) &&
+        (t.includes("UNIVERSITY") || t.includes("GRADUATION") || t.includes("COLLEGE") || t.includes("SCHOOL")) &&
+        !t.includes("ESIC")
+      ) return 2;
+      if (t.includes("PHYSICAL DISABILITY") || t.includes("MAJOR SURGERY") || (t.includes("EMPLOYER NAME") && t.includes("HR MANAGER"))) return 3;
+      if (t.includes("ACHIEVEMENTS OR INITIATIVES") || (t.includes("HOBBIES") && t.includes("STRENGTHS")) || (t.includes("DD / MM / YYYY") && !t.includes("ESIC"))) return 4;
+      if (t.includes("CUG MOBILE") || t.includes("LAPTOP MODEL") || (t.includes("CONFIRM THAT I") && t.includes("ACCOUNT NUMBER"))) return 5;
+      if (
+        t.includes("TEMPORARY IDENTITY") ||
+        (t.includes("INSURED PERSON") && t.includes("FATHER'S/HUSBAND'S")) ||
+        (t.includes("BRANCH OFFICE") && t.includes("DISPENSARY") && !t.includes("ALLOTMENT")) ||
+        (t.includes("ESIC") && t.includes("FORM-1")) ||
+        (t.includes("FATHER'S/HUSBAND'S") && t.includes("PRESENT ADDRESS") && t.includes("PERMANENT ADDRESS"))
+      ) return 6;
+      if (t.includes("RECIPROCAL MEDICAL ARRANGEMENTS") || t.includes("DATE OF ALLOTMENT OF INS") || t.includes("DATE OF ISSUE OF T.I.C")) return 7;
+      if (
+        t.includes("1. NAME (IN BLOCK LETTERS)") ||
+        (t.includes("6. ACCOUNT NO") && (t.includes("8. DATE OF JOINING") || t.includes("FATHER'S/HUSBAND'S"))) ||
+        (t.includes("FORM 2") && (t.includes("PART - A") || t.includes("PART A")))
+      ) return 8;
+      if (
+        (t.includes("PART - B") || t.includes("PART B") || t.includes("EPS")) &&
+        (t.includes("IF NO FAMILY") || t.includes("SUBSCRIBER") || t.includes("DESIGNATION"))
+      ) return 9;
+      if (t.includes("A. I,") || (t.includes("CONTINGENT") && t.includes("PART C")) || (t.includes("COMPANY NOMINATION") && t.includes("PROPORTION"))) return 10;
+      if (t.includes("NAME OF EMPLOYEE") && t.includes("PLACE:") && t.includes("DATE:") && !t.includes("GRATUITY") && !t.includes("UNDERTAKING")) return 11;
+      if (t.includes("NON-DISCLOSURE") || (t.includes("S/O") && t.includes("I,") && !t.includes("GRATUITY") && !t.includes("FORM 'F'"))) return 12;
+      if (t.includes("CONFIDENTIAL") && t.includes("NAME:") && !t.includes("GRATUITY") && !t.includes("UNDERTAKING")) return 14;
+      if ((t.includes("UNDERTAKING") || t.includes("INTEGRITY")) && t.includes("PLACE:") && t.includes("DATE:")) return 15;
+      if (t.includes("SHRI/SHRIMATI/KUMARI") || (t.includes("FORM 'F'") && t.includes("PROPORTION"))) return 16;
+      if (t.includes("5. DEPARTMENT/BRANCH/SECTION") || t.includes("6. POST HELD WITH TICKET") || t.includes("EMPLOYER'S REFERENCE NO")) return 17;
+      if ((t.includes("ACKNOWLEDGEMENT") || t.includes("RECEIPT")) && t.includes("DATE") && !t.includes("5. DEPARTMENT")) return 18;
+      return null;
+    }
+
+    detectArdomPageMap() {
+      const pdfToTpl = {};
+      const tplToPdf = {};
+      const t1 = norm(this.fullTextByPage[1] || "").toUpperCase();
+
+      for (let p = 1; p <= this.pageCount; p++) {
+        const tpl = this._classifyArdomPage(norm(this.fullTextByPage[p] || "").toUpperCase());
+        if (tpl && !tplToPdf[tpl]) {
+          pdfToTpl[p] = tpl;
+          tplToPdf[tpl] = p;
+        }
+      }
+
+      // Fast-path for full 18-page CIS kits in canonical order (preserves sparse pages)
+      if (this.pageCount === 18 && (t1.includes("ARDOM") || t1.includes("CANDIDATE INFORMATION SHEET"))) {
+        const outOfOrder = Object.entries(pdfToTpl).some(([p, tpl]) => Number(p) !== Number(tpl));
+        if (!outOfOrder) {
+          const fullMap = {};
+          for (let i = 1; i <= 18; i++) fullMap[i] = i;
+          return fullMap;
+        }
+      }
+
+      // Sequential gap inference for subsets (e.g. pdf 1=tpl 6, pdf 3=tpl 8 -> pdf 2=tpl 7)
+      for (let p = 1; p <= this.pageCount; p++) {
+        if (pdfToTpl[p]) continue;
+        const prevTpl = pdfToTpl[p - 1];
+        const nextTpl = pdfToTpl[p + 1];
+        if (prevTpl && nextTpl && nextTpl - prevTpl === 2 && !tplToPdf[prevTpl + 1]) {
+          pdfToTpl[p] = prevTpl + 1;
+          tplToPdf[prevTpl + 1] = p;
+        } else if (prevTpl && prevTpl < 18 && !tplToPdf[prevTpl + 1] && (this.fullTextByPage[p] || "").trim().length > 20) {
+          // Check if page p+1 continues sequentially (e.g. page 17 followed by page 18 ack)
+          if (prevTpl === 17 && norm(this.fullTextByPage[p] || "").toUpperCase().includes("DATE")) {
+            pdfToTpl[p] = 18;
+            tplToPdf[18] = p;
+          }
+        }
+      }
+
+      return tplToPdf;
+    }
+
     detectIsArdomKit() {
       if (this.pageCount < 1) return false;
-      const t = norm(this.fullTextByPage[1] || "").toUpperCase();
-      return t.includes("ARDOM") || t.includes("CANDIDATE INFORMATION SHEET");
+      const tplMap = this.detectArdomPageMap();
+      if (Object.keys(tplMap).length > 0) return true;
+      for (let p = 1; p <= this.pageCount; p++) {
+        const t = norm(this.fullTextByPage[p] || "").toUpperCase();
+        if (t.includes("ARDOM") || t.includes("CANDIDATE INFORMATION SHEET")) return true;
+      }
+      return false;
     }
 
     analyze() {
+      const tplMap = this.detectArdomPageMap();
       const isArdom = this.detectIsArdomKit();
       if (!isArdom) {
         return {
@@ -273,6 +422,7 @@
             "This PDF does not appear to match the Ardom Towergen CIS template. You can still double-click anywhere on any page to add text and export.",
         };
       }
+      const pg = (tplPg) => tplMap[tplPg] || null;
 
       const fields = [];
       const raw = {};
@@ -306,185 +456,195 @@
         return f;
       };
 
+      const readScaled = (pdfPg, rect, shift = null) => this.textInRect(pdfPg, this.scaleRect(pdfPg, rect, shift));
+      const addScaledField = (id, pdfPg, section, label, cat, readRect, boxRect, pt, fontSize = 8.0, shift = null) => {
+        const sRead = this.scaleRect(pdfPg, readRect, shift);
+        const sBox = this.scaleRect(pdfPg, boxRect, shift);
+        const sPt = this.scalePt(pdfPg, pt, shift);
+        return addField(id, pdfPg, section, label, cat, this.textInRect(pdfPg, sRead), sBox, sPt, fontSize);
+      };
+
       // =====================================================================
       // PAGE 1
       // =====================================================================
-      if (this.pageCount >= 1) {
+      const p1 = pg(1);
+      if (p1) {
         let o;
-        o = this.rightOf(1, ["Name: (in Block Letters) :-", "Name: (in Block Letters)"], { width: 220, height: 16, fallback: [180, 175, 400, 191] });
-        addField("p1_name", 1, "Personal Info", "Candidate Name (Block Letters)", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Name: (in Block Letters) :-", "Name: (in Block Letters)"], { width: 220, height: 16, fallback: [180, 175, 400, 191] });
+        addField("p1_name", p1, "Personal Info", "Candidate Name (Block Letters)", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.below(1, ["Gender:"], { width: 120, height: 20, dx: 20, dy: 4, fallback: [60, 205, 180, 225] });
-        addField("p1_gender", 1, "Personal Info", "Gender", "mandatory", o.val, o.rect, o.pt);
+        o = this.below(p1, ["Gender:"], { width: 120, height: 20, dx: 20, dy: 4, fallback: [60, 205, 180, 225] });
+        addField("p1_gender", p1, "Personal Info", "Gender", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Known by another name?"], { width: 80, height: 16, fallback: [390, 200, 470, 218] });
-        addField("p1_known_other", 1, "Personal Info", "Known by another name?", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Known by another name?"], { width: 80, height: 16, fallback: [390, 200, 470, 218] });
+        addField("p1_known_other", p1, "Personal Info", "Known by another name?", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Father's Name"], { width: 190, height: 15, fallback: [110, 232, 300, 247] });
-        addField("p1_father_name", 1, "Personal Info", "Father's Name", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Father's Name"], { width: 190, height: 15, fallback: [110, 232, 300, 247] });
+        addField("p1_father_name", p1, "Personal Info", "Father's Name", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Mother's Name"], { width: 180, height: 15, fallback: [365, 232, 545, 247] });
-        addField("p1_mother_name", 1, "Personal Info", "Mother's Name", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Mother's Name"], { width: 180, height: 15, fallback: [365, 232, 545, 247] });
+        addField("p1_mother_name", p1, "Personal Info", "Mother's Name", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Date of Birth: (DD-MMM-YY)", "Date of Birth:"], { width: 140, height: 15, yMax: 280, fallback: [165, 247, 300, 262] });
-        addField("p1_dob", 1, "Personal Info", "Date of Birth", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Date of Birth: (DD-MMM-YY)", "Date of Birth:"], { width: 140, height: 15, yMax: 280, fallback: [165, 247, 300, 262] });
+        addField("p1_dob", p1, "Personal Info", "Date of Birth", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Place of birth:"], { width: 150, height: 15, fallback: [365, 247, 515, 262] });
-        addField("p1_pob", 1, "Personal Info", "Place of Birth", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Place of birth:"], { width: 150, height: 15, fallback: [365, 247, 515, 262] });
+        addField("p1_pob", p1, "Personal Info", "Place of Birth", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Domicile State:"], { width: 170, height: 15, fallback: [110, 262, 280, 277] });
-        addField("p1_domicile", 1, "Personal Info", "Domicile State", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Domicile State:"], { width: 170, height: 15, fallback: [110, 262, 280, 277] });
+        addField("p1_domicile", p1, "Personal Info", "Domicile State", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Nationality:"], { width: 140, height: 15, fallback: [355, 262, 495, 277] });
-        addField("p1_nationality", 1, "Personal Info", "Nationality", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Nationality:"], { width: 140, height: 15, fallback: [355, 262, 495, 277] });
+        addField("p1_nationality", p1, "Personal Info", "Nationality", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.below(1, ["Residence No/ Emergency Contact No:"], { width: 160, height: 18, dy: 2, fallback: [48, 290, 208, 308] });
-        addField("p1_emergency_no", 1, "Personal Info", "Residence / Emergency Contact No", "mandatory", o.val, o.rect, o.pt);
+        o = this.below(p1, ["Residence No/ Emergency Contact No:"], { width: 160, height: 18, dy: 2, fallback: [48, 290, 208, 308] });
+        addField("p1_emergency_no", p1, "Personal Info", "Residence / Emergency Contact No", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.below(1, ["Email Id:"], { width: 220, height: 18, dy: 2, yMax: 320, fallback: [305, 290, 525, 308] });
-        addField("p1_email", 1, "Personal Info", "Email ID", "mandatory", o.val, o.rect, o.pt);
+        o = this.below(p1, ["Email Id:"], { width: 220, height: 18, dy: 2, yMax: 320, fallback: [305, 290, 525, 308] });
+        addField("p1_email", p1, "Personal Info", "Email ID", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Mobile No. +91-"], { width: 140, height: 16, fallback: [120, 308, 260, 324] });
-        addField("p1_mobile", 1, "Personal Info", "Mobile No.", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Mobile No. +91-"], { width: 140, height: 16, fallback: [120, 308, 260, 324] });
+        addField("p1_mobile", p1, "Personal Info", "Mobile No.", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Blood Group:"], { width: 80, height: 16, dx: -2, fallback: [355, 308, 435, 324] });
-        addField("p1_blood_group", 1, "Personal Info", "Blood Group", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Blood Group:"], { width: 80, height: 16, dx: -2, fallback: [355, 308, 435, 324] });
+        addField("p1_blood_group", p1, "Personal Info", "Blood Group", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Passport No:"], { width: 150, height: 15, fallback: [105, 324, 255, 339] });
-        addField("p1_passport", 1, "Personal Info", "Passport No (NA if none)", "conditional", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Passport No:"], { width: 150, height: 15, fallback: [105, 324, 255, 339] });
+        addField("p1_passport", p1, "Personal Info", "Passport No (NA if none)", "conditional", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["PAN No.:"], { width: 150, height: 15, fallback: [350, 324, 500, 339] });
-        addField("p1_pan", 1, "Personal Info", "PAN No.", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["PAN No.:"], { width: 150, height: 15, fallback: [350, 324, 500, 339] });
+        addField("p1_pan", p1, "Personal Info", "PAN No.", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Previous UAN No.:"], { width: 130, height: 15, fallback: [125, 339, 255, 354] });
-        addField("p1_prev_uan", 1, "Personal Info", "Previous UAN No. (NA if none)", "conditional", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Previous UAN No.:"], { width: 130, height: 15, fallback: [125, 339, 255, 354] });
+        addField("p1_prev_uan", p1, "Personal Info", "Previous UAN No. (NA if none)", "conditional", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Previous ESI (IP Number):"], { width: 120, height: 15, fallback: [410, 339, 530, 354] });
-        addField("p1_prev_esi", 1, "Personal Info", "Previous ESI (IP Number)", "conditional", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Previous ESI (IP Number):"], { width: 120, height: 15, fallback: [410, 339, 530, 354] });
+        addField("p1_prev_esi", p1, "Personal Info", "Previous ESI (IP Number)", "conditional", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Marital status:"], { width: 80, height: 15, fallback: [105, 354, 185, 369] });
+        o = this.rightOf(p1, ["Marital status:"], { width: 80, height: 15, fallback: [105, 354, 185, 369] });
         o.val = o.val.replace(/^-+\s*/, "");
-        addField("p1_marital", 1, "Personal Info", "Marital Status", "mandatory", o.val, o.rect, o.pt);
+        addField("p1_marital", p1, "Personal Info", "Marital Status", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Date of marriage:"], { width: 70, height: 15, fallback: [260, 354, 330, 369] });
+        o = this.rightOf(p1, ["Date of marriage:"], { width: 70, height: 15, fallback: [260, 354, 330, 369] });
         o.val = o.val.replace(/^-+$/, "").trim();
-        addField("p1_marriage_date", 1, "Personal Info", "Date of Marriage (if Married)", "optional", o.val, o.rect, o.pt);
+        addField("p1_marriage_date", p1, "Personal Info", "Date of Marriage (if Married)", "optional", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Name of Spouse, if Married:"], { width: 140, height: 15, fallback: [430, 354, 560, 369] });
+        o = this.rightOf(p1, ["Name of Spouse, if Married:"], { width: 140, height: 15, fallback: [430, 354, 560, 369] });
         o.val = o.val.replace(/^-+$/, "").trim();
-        addField("p1_spouse_name", 1, "Personal Info", "Name of Spouse (if Married)", "optional", o.val, o.rect, o.pt);
+        addField("p1_spouse_name", p1, "Personal Info", "Name of Spouse (if Married)", "optional", o.val, o.rect, o.pt);
 
         // Current Address
-        o = this.rightOf(1, ["Current Address:", "Current Address"], { width: 340, height: 14, dy: -1, fallback: [115, 379, 455, 393] });
-        addField("p1_curr_addr", 1, "Current Address", "Current Address", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Current Address:", "Current Address"], { width: 340, height: 14, dy: -1, fallback: [115, 379, 455, 393] });
+        addField("p1_curr_addr", p1, "Current Address", "Current Address", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["City:", "City"], { width: 120, height: 13, occurrence: 0, yMin: 380, yMax: 420, fallback: [65, 392, 185, 405] });
-        addField("p1_curr_city", 1, "Current Address", "Current City", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["City:", "City"], { width: 120, height: 13, occurrence: 0, yMin: 380, yMax: 420, fallback: [65, 392, 185, 405] });
+        addField("p1_curr_city", p1, "Current Address", "Current City", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["State:"], { width: 160, height: 13, occurrence: 0, yMin: 380, yMax: 420, fallback: [245, 392, 405, 405] });
-        addField("p1_curr_state", 1, "Current Address", "Current State", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["State:"], { width: 160, height: 13, occurrence: 0, yMin: 380, yMax: 420, fallback: [245, 392, 405, 405] });
+        addField("p1_curr_state", p1, "Current Address", "Current State", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Pin:"], { width: 100, height: 14, occurrence: 0, yMin: 395, yMax: 430, fallback: [65, 405, 165, 419] });
-        addField("p1_curr_pin", 1, "Current Address", "Current Pin Code", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Pin:"], { width: 100, height: 14, occurrence: 0, yMin: 395, yMax: 430, fallback: [65, 405, 165, 419] });
+        addField("p1_curr_pin", p1, "Current Address", "Current Pin Code", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Nearest Landmark:"], { width: 180, height: 18, occurrence: 0, yMin: 395, yMax: 440, fallback: [295, 405, 475, 423] });
-        addField("p1_curr_landmark", 1, "Current Address", "Current Nearest Landmark", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Nearest Landmark:"], { width: 180, height: 18, occurrence: 0, yMin: 395, yMax: 440, fallback: [295, 405, 475, 423] });
+        addField("p1_curr_landmark", p1, "Current Address", "Current Nearest Landmark", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Contact Person at the address if any:"], { width: 180, height: 15, fallback: [195, 428, 375, 443] });
-        addField("p1_curr_contact", 1, "Current Address", "Current Contact Person", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Contact Person at the address if any:"], { width: 180, height: 15, fallback: [195, 428, 375, 443] });
+        addField("p1_curr_contact", p1, "Current Address", "Current Contact Person", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Relationship with contact person:"], { width: 160, height: 15, occurrence: 0, yMin: 430, yMax: 470, fallback: [180, 443, 340, 458] });
-        addField("p1_curr_rel", 1, "Current Address", "Relationship with Current Contact", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Relationship with contact person:"], { width: 160, height: 15, occurrence: 0, yMin: 430, yMax: 470, fallback: [180, 443, 340, 458] });
+        addField("p1_curr_rel", p1, "Current Address", "Relationship with Current Contact", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Mobile No.", "Mobile No"], { width: 140, height: 15, occurrence: 0, yMin: 455, yMax: 485, fallback: [340, 458, 480, 473] });
-        addField("p1_curr_mobile", 1, "Current Address", "Current Contact Mobile", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Mobile No.", "Mobile No"], { width: 140, height: 15, occurrence: 0, yMin: 455, yMax: 485, fallback: [340, 458, 480, 473] });
+        addField("p1_curr_mobile", p1, "Current Address", "Current Contact Mobile", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.below(1, ["Nature of Location:"], { width: 140, height: 15, dy: 2, fallback: [48, 485, 188, 500] });
-        addField("p1_curr_nature", 1, "Current Address", "Current Location Nature (Owned/Rented)", "mandatory", o.val, o.rect, o.pt);
+        o = this.below(p1, ["Nature of Location:"], { width: 140, height: 15, dy: 2, fallback: [48, 485, 188, 500] });
+        addField("p1_curr_nature", p1, "Current Address", "Current Location Nature (Owned/Rented)", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["conducting the verification, if any:"], { width: 120, height: 16, occurrence: 0, yMin: 475, yMax: 515, fallback: [425, 482, 545, 498] });
-        addField("p1_curr_time", 1, "Current Address", "Current Preferred Verification Time", "optional", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["conducting the verification, if any:"], { width: 120, height: 16, occurrence: 0, yMin: 475, yMax: 515, fallback: [425, 482, 545, 498] });
+        addField("p1_curr_time", p1, "Current Address", "Current Preferred Verification Time", "optional", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Residing Since:"], { width: 140, height: 15, fallback: [110, 502, 250, 517] });
-        addField("p1_residing_since", 1, "Current Address", "Residing Since", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Residing Since:"], { width: 140, height: 15, fallback: [110, 502, 250, 517] });
+        addField("p1_residing_since", p1, "Current Address", "Residing Since", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Residing till:"], { width: 140, height: 15, fallback: [355, 502, 495, 517] });
-        addField("p1_residing_till", 1, "Current Address", "Residing Till", "conditional", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Residing till:"], { width: 140, height: 15, fallback: [355, 502, 495, 517] });
+        addField("p1_residing_till", p1, "Current Address", "Residing Till", "conditional", o.val, o.rect, o.pt);
 
         // Permanent Address
-        o = this.rightOf(1, ["Permanent Address:"], { width: 340, height: 14, dy: -1, yMin: 520, fallback: [120, 535, 460, 549] });
-        addField("p1_perm_addr", 1, "Permanent Address", "Permanent Address", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Permanent Address:"], { width: 340, height: 14, dy: -1, yMin: 520, fallback: [120, 535, 460, 549] });
+        addField("p1_perm_addr", p1, "Permanent Address", "Permanent Address", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["City:", "City"], { width: 120, height: 13, occurrence: 0, yMin: 540, yMax: 575, fallback: [65, 548, 185, 561] });
-        addField("p1_perm_city", 1, "Permanent Address", "Permanent City", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["City:", "City"], { width: 120, height: 13, occurrence: 0, yMin: 540, yMax: 575, fallback: [65, 548, 185, 561] });
+        addField("p1_perm_city", p1, "Permanent Address", "Permanent City", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["State:"], { width: 160, height: 13, occurrence: 0, yMin: 540, yMax: 575, fallback: [245, 548, 405, 561] });
-        addField("p1_perm_state", 1, "Permanent Address", "Permanent State", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["State:"], { width: 160, height: 13, occurrence: 0, yMin: 540, yMax: 575, fallback: [245, 548, 405, 561] });
+        addField("p1_perm_state", p1, "Permanent Address", "Permanent State", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Pin:"], { width: 100, height: 14, occurrence: 0, yMin: 555, yMax: 590, fallback: [65, 561, 165, 575] });
-        addField("p1_perm_pin", 1, "Permanent Address", "Permanent Pin Code", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Pin:"], { width: 100, height: 14, occurrence: 0, yMin: 555, yMax: 590, fallback: [65, 561, 165, 575] });
+        addField("p1_perm_pin", p1, "Permanent Address", "Permanent Pin Code", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Nearest Landmark:"], { width: 180, height: 16, occurrence: 0, yMin: 555, yMax: 590, fallback: [295, 561, 475, 577] });
-        addField("p1_perm_landmark", 1, "Permanent Address", "Permanent Nearest Landmark", "conditional", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Nearest Landmark:"], { width: 180, height: 16, occurrence: 0, yMin: 555, yMax: 590, fallback: [295, 561, 475, 577] });
+        addField("p1_perm_landmark", p1, "Permanent Address", "Permanent Nearest Landmark", "conditional", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Name of the contact person at the address:"], { width: 180, height: 15, fallback: [215, 588, 395, 603] });
-        addField("p1_perm_contact", 1, "Permanent Address", "Permanent Contact Person", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Name of the contact person at the address:"], { width: 180, height: 15, fallback: [215, 588, 395, 603] });
+        addField("p1_perm_contact", p1, "Permanent Address", "Permanent Contact Person", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Relationship with contact person:"], { width: 160, height: 15, occurrence: 0, yMin: 595, yMax: 635, fallback: [180, 605, 340, 620] });
-        addField("p1_perm_rel", 1, "Permanent Address", "Relationship with Permanent Contact", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Relationship with contact person:"], { width: 160, height: 15, occurrence: 0, yMin: 595, yMax: 635, fallback: [180, 605, 340, 620] });
+        addField("p1_perm_rel", p1, "Permanent Address", "Relationship with Permanent Contact", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(1, ["Mobile No.", "Mobile No"], { width: 140, height: 15, occurrence: 0, yMin: 615, yMax: 650, fallback: [340, 621, 480, 636] });
-        addField("p1_perm_mobile", 1, "Permanent Address", "Permanent Contact Mobile", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p1, ["Mobile No.", "Mobile No"], { width: 140, height: 15, occurrence: 0, yMin: 615, yMax: 650, fallback: [340, 621, 480, 636] });
+        addField("p1_perm_mobile", p1, "Permanent Address", "Permanent Contact Mobile", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.below(1, ["Is it Rented/Owned/Others:"], { width: 140, height: 15, dy: 2, fallback: [48, 646, 188, 661] });
-        addField("p1_perm_nature", 1, "Permanent Address", "Permanent Location Nature", "mandatory", o.val, o.rect, o.pt);
+        o = this.below(p1, ["Is it Rented/Owned/Others:"], { width: 140, height: 15, dy: 2, fallback: [48, 646, 188, 661] });
+        addField("p1_perm_nature", p1, "Permanent Address", "Permanent Location Nature", "mandatory", o.val, o.rect, o.pt);
 
-        const stayRect = [302, 668, 535, 710];
-        let stayVal = this.textInRect(1, stayRect);
+        const stayRect = this.scaleRect(p1, [302, 668, 535, 710]);
+        let stayVal = this.textInRect(p1, stayRect);
         stayVal = norm(stayVal.replace(/\b(I|II|Iii|iii|to)\b/g, " ").replace(/[.…]+/g, " "));
-        addField("p1_perm_stay", 1, "Permanent Address", "Period of stay at Permanent Address (or NA)", "mandatory", stayVal, stayRect, [315, 682]);
+        addField("p1_perm_stay", p1, "Permanent Address", "Period of stay at Permanent Address (or NA)", "mandatory", stayVal, stayRect, this.scalePt(p1, [315, 682]));
       }
 
       // =====================================================================
       // PAGE 2
       // =====================================================================
-      if (this.pageCount >= 2) {
-        const f1Name = this.textInRect(2, [72, 102, 222, 124]);
-        const f1Dob = this.textInRect(2, [360, 102, 446, 124]);
-        const f1Occ = this.textInRect(2, [446, 102, 548, 124]);
-        addField("p2_fam1_name", 2, "Family Details", "Family Member 1 Name", "mandatory", f1Name, [72, 104, 220, 122], [75, 118]);
-        addField("p2_fam1_dob", 2, "Family Details", "Family Member 1 DOB", "mandatory", f1Dob, [360, 104, 445, 122], [362, 118]);
-        addField("p2_fam1_occ", 2, "Family Details", "Family Member 1 Occupation", "mandatory", f1Occ, [446, 104, 545, 122], [449, 118]);
+      const p2 = pg(2);
+      if (p2) {
+        const f1Name = readScaled(p2, [72, 102, 222, 124]);
+        const f1Dob = readScaled(p2, [360, 102, 446, 124]);
+        const f1Occ = readScaled(p2, [446, 102, 548, 124]);
+        addField("p2_fam1_name", p2, "Family Details", "Family Member 1 Name", "mandatory", f1Name, this.scaleRect(p2, [72, 104, 220, 122]), this.scalePt(p2, [75, 118]));
+        addField("p2_fam1_dob", p2, "Family Details", "Family Member 1 DOB", "mandatory", f1Dob, this.scaleRect(p2, [360, 104, 445, 122]), this.scalePt(p2, [362, 118]));
+        addField("p2_fam1_occ", p2, "Family Details", "Family Member 1 Occupation", "mandatory", f1Occ, this.scaleRect(p2, [446, 104, 545, 122]), this.scalePt(p2, [449, 118]));
 
-        const f2Name = this.textInRect(2, [72, 124, 222, 145]);
-        const f2Age = this.textInRect(2, [282, 124, 315, 145]);
-        const f2Dob = this.textInRect(2, [360, 124, 446, 145]);
-        const f2Occ = this.textInRect(2, [446, 124, 548, 145]);
-        const f3Name = this.textInRect(2, [72, 145, 222, 165]);
-        const f3Age = this.textInRect(2, [282, 145, 315, 165]);
+        const f2Name = readScaled(p2, [72, 124, 222, 145]);
+        const f2Age = readScaled(p2, [282, 124, 315, 145]);
+        const f2Dob = readScaled(p2, [360, 124, 446, 145]);
+        const f2Occ = readScaled(p2, [446, 124, 548, 145]);
+        const f3Name = readScaled(p2, [72, 145, 222, 165]);
+        const f3Age = readScaled(p2, [282, 145, 315, 165]);
 
-        addField("p2_fam2_name", 2, "Family Details", "Family Member 2 Name", "conditional", f2Name, [72, 125, 220, 143], [75, 139]);
-        const fam2AgeFr = addField("p2_fam2_age", 2, "Family Details", "Family Member 2 Age", f2Name ? "mandatory" : "optional", f2Age, [282, 125, 315, 143], [285, 139]);
+        addField("p2_fam2_name", p2, "Family Details", "Family Member 2 Name", "conditional", f2Name, this.scaleRect(p2, [72, 125, 220, 143]), this.scalePt(p2, [75, 139]));
+        const fam2AgeFr = addField("p2_fam2_age", p2, "Family Details", "Family Member 2 Age", f2Name ? "mandatory" : "optional", f2Age, this.scaleRect(p2, [282, 125, 315, 143]), this.scalePt(p2, [285, 139]));
         if (f2Name && !f2Age && f3Age && !f3Name) {
           fam2AgeFr.status = "error";
           fam2AgeFr.issue_message = `Age '${f3Age}' appears shifted down into Row 3 instead of Row 2`;
           fam2AgeFr.suggested_value = f3Age;
         }
-        addField("p2_fam2_dob", 2, "Family Details", "Family Member 2 DOB", f2Name ? "mandatory" : "optional", f2Dob, [360, 125, 445, 143], [362, 139]);
-        addField("p2_fam2_occ", 2, "Family Details", "Family Member 2 Occupation", f2Name ? "mandatory" : "optional", f2Occ, [446, 125, 545, 143], [449, 139]);
+        addField("p2_fam2_dob", p2, "Family Details", "Family Member 2 DOB", f2Name ? "mandatory" : "optional", f2Dob, this.scaleRect(p2, [360, 125, 445, 143]), this.scalePt(p2, [362, 139]));
+        addField("p2_fam2_occ", p2, "Family Details", "Family Member 2 Occupation", f2Name ? "mandatory" : "optional", f2Occ, this.scaleRect(p2, [446, 125, 545, 143]), this.scalePt(p2, [449, 139]));
         if (f3Age && !f3Name) {
-          const f3AgeFr = addField("p2_fam3_stray_age", 2, "Family Details", "Row 3 Shifted Age (Erase)", "mandatory", f3Age, [282, 145, 315, 165], [285, 159]);
+          const f3AgeFr = addField("p2_fam3_stray_age", p2, "Family Details", "Row 3 Shifted Age (Erase)", "mandatory", f3Age, this.scaleRect(p2, [282, 145, 315, 165]), this.scalePt(p2, [285, 159]));
           f3AgeFr.status = "error";
           f3AgeFr.issue_message = `Shifted age '${f3Age}' in Row 3 — click Erase to remove`;
           f3AgeFr.replace_existing = true;
         }
 
-        const e1School = this.textInRect(2, [45, 320, 145, 365]);
-        const e1Univ = this.textInRect(2, [145, 320, 238, 365]);
-        const e1Deg = this.textInRect(2, [238, 320, 310, 365]);
-        addField("p2_edu1_school", 2, "Education", "Education Row 1 School/College", "mandatory", e1School, [45, 322, 145, 362], [48, 342]);
-        addField("p2_edu1_univ", 2, "Education", "Education Row 1 University Name", "mandatory", e1Univ, [145, 322, 238, 362], [148, 342]);
-        const e1DegFr = addField("p2_edu1_deg", 2, "Education", "Education Row 1 Degree & Full/Part Time", "mandatory", e1Deg, [238, 322, 310, 362], [240, 342]);
+        const e1School = readScaled(p2, [45, 320, 145, 365]);
+        const e1Univ = readScaled(p2, [145, 320, 238, 365]);
+        const e1Deg = readScaled(p2, [238, 320, 310, 365]);
+        addField("p2_edu1_school", p2, "Education", "Education Row 1 School/College", "mandatory", e1School, this.scaleRect(p2, [45, 322, 145, 362]), this.scalePt(p2, [48, 342]));
+        addField("p2_edu1_univ", p2, "Education", "Education Row 1 University Name", "mandatory", e1Univ, this.scaleRect(p2, [145, 322, 238, 362]), this.scalePt(p2, [148, 342]));
+        const e1DegFr = addField("p2_edu1_deg", p2, "Education", "Education Row 1 Degree & Full/Part Time", "mandatory", e1Deg, this.scaleRect(p2, [238, 322, 310, 362]), this.scalePt(p2, [240, 342]));
         if (e1Deg && !e1Deg.toUpperCase().includes("FULL") && !e1Deg.toUpperCase().includes("PART")) {
           e1DegFr.status = "error";
           e1DegFr.issue_message = "Full Time / Part Time not specified";
@@ -492,15 +652,15 @@
           e1DegFr.replace_existing = true;
         }
 
-        const e2School = this.textInRect(2, [45, 365, 145, 405]);
-        const e2Univ = this.textInRect(2, [145, 365, 238, 405]);
-        const e2Deg = this.textInRect(2, [238, 365, 310, 405]);
-        const e2From = this.textInRect(2, [310, 365, 355, 405]);
-        const e2To = this.textInRect(2, [355, 365, 398, 405]);
+        const e2School = readScaled(p2, [45, 365, 145, 405]);
+        const e2Univ = readScaled(p2, [145, 365, 238, 405]);
+        const e2Deg = readScaled(p2, [238, 365, 310, 405]);
+        const e2From = readScaled(p2, [310, 365, 355, 405]);
+        const e2To = readScaled(p2, [355, 365, 398, 405]);
 
-        addField("p2_edu2_school", 2, "Education", "Education Row 2 School/College", "conditional", e2School, [45, 367, 145, 403], [48, 385]);
-        addField("p2_edu2_univ", 2, "Education", "Education Row 2 University Name", e2School ? "mandatory" : "optional", e2Univ, [145, 367, 238, 403], [148, 385]);
-        const e2DegFr = addField("p2_edu2_deg", 2, "Education", "Education Row 2 Degree & Full/Part Time", e2School ? "mandatory" : "optional", e2Deg, [238, 367, 310, 403], [240, 385]);
+        addField("p2_edu2_school", p2, "Education", "Education Row 2 School/College", "conditional", e2School, this.scaleRect(p2, [45, 367, 145, 403]), this.scalePt(p2, [48, 385]));
+        addField("p2_edu2_univ", p2, "Education", "Education Row 2 University Name", e2School ? "mandatory" : "optional", e2Univ, this.scaleRect(p2, [145, 367, 238, 403]), this.scalePt(p2, [148, 385]));
+        const e2DegFr = addField("p2_edu2_deg", p2, "Education", "Education Row 2 Degree & Full/Part Time", e2School ? "mandatory" : "optional", e2Deg, this.scaleRect(p2, [238, 367, 310, 403]), this.scalePt(p2, [240, 385]));
         if (e2Deg && !e2Deg.toUpperCase().includes("FULL") && !e2Deg.toUpperCase().includes("PART")) {
           e2DegFr.status = "error";
           e2DegFr.issue_message = "Full Time / Part Time not specified";
@@ -510,25 +670,25 @@
 
         const e2DatesFr = addField(
           "p2_edu2_dates",
-          2,
+          p2,
           "Education",
           "Education Row 2 Dates Attended (From - To)",
           e2School ? "mandatory" : "optional",
           e2From || e2To ? `${e2From} to ${e2To}`.trim() : "",
-          [310, 367, 398, 403],
-          [312, 385]
+          this.scaleRect(p2, [310, 367, 398, 403]),
+          this.scalePt(p2, [312, 385])
         );
         if (e2From && e2To && e2From === e2To) {
           e2DatesFr.status = "error";
           e2DatesFr.issue_message = `From and To dates are identical (${e2From}); verify actual course duration`;
         }
 
-        const e3School = this.textInRect(2, [45, 405, 145, 445]);
-        const e3Year = this.textInRect(2, [455, 405, 510, 445]);
+        const e3School = readScaled(p2, [45, 405, 145, 445]);
+        const e3Year = readScaled(p2, [455, 405, 510, 445]);
         if (e3Year && !e3School) {
           fields.push({
             id: "p2_edu3_stray",
-            page: 2,
+            page: p2,
             section: "Education",
             label: "Education Row 3 Stray Entry",
             category: "mandatory",
@@ -536,8 +696,8 @@
             status: "error",
             issue_message: `Stray year '${e3Year}' in Row 3 with no qualification details`,
             suggested_value: "",
-            insert_point: [458, 422],
-            rect: [455, 407, 508, 443],
+            insert_point: this.scalePt(p2, [458, 422]),
+            rect: this.scaleRect(p2, [455, 407, 508, 443]),
             replace_existing: true,
             font_size: 8.0,
           });
@@ -547,165 +707,176 @@
       // =====================================================================
       // PAGE 3
       // =====================================================================
-      if (this.pageCount >= 3) {
-        let o = this.below(3, ["Employer name:"], { width: 180, height: 16, occurrence: 0, yMax: 260, fallback: [48, 108, 228, 124] });
+      const p3 = pg(3);
+      if (p3) {
+        let o = this.below(p3, ["Employer name:"], { width: 180, height: 16, occurrence: 0, yMax: 260, fallback: [48, 108, 228, 124] });
         const hasEmp1 = Boolean(o.val);
-        addField("p3_emp1_name", 3, "Employment Record 1", "Employer Name", "conditional", o.val, o.rect, o.pt);
+        addField("p3_emp1_name", p3, "Employment Record 1", "Employer Name", "conditional", o.val, o.rect, o.pt);
 
         if (hasEmp1) {
-          o = this.below(3, ["Employee ID"], { width: 100, height: 16, occurrence: 0, yMax: 140, fallback: [260, 108, 360, 124] });
-          addField("p3_emp1_id", 3, "Employment Record 1", "Employee ID", "conditional", o.val, o.rect, o.pt);
+          o = this.below(p3, ["Employee ID"], { width: 100, height: 16, occurrence: 0, yMax: 140, fallback: [260, 108, 360, 124] });
+          addField("p3_emp1_id", p3, "Employment Record 1", "Employee ID", "conditional", o.val, o.rect, o.pt);
 
-          o = this.below(3, ["From (mm/yy)"], { width: 90, height: 16, occurrence: 0, yMax: 140, fallback: [360, 108, 450, 124] });
-          addField("p3_emp1_from", 3, "Employment Record 1", "From (mm/yy)", "mandatory", o.val, o.rect, o.pt);
+          o = this.below(p3, ["From (mm/yy)"], { width: 90, height: 16, occurrence: 0, yMax: 140, fallback: [360, 108, 450, 124] });
+          addField("p3_emp1_from", p3, "Employment Record 1", "From (mm/yy)", "mandatory", o.val, o.rect, o.pt);
 
-          o = this.below(3, ["To (mm/yy)"], { width: 90, height: 16, occurrence: 0, yMax: 140, fallback: [455, 108, 545, 124] });
-          addField("p3_emp1_to", 3, "Employment Record 1", "To (mm/yy)", "mandatory", o.val, o.rect, o.pt);
+          o = this.below(p3, ["To (mm/yy)"], { width: 90, height: 16, occurrence: 0, yMax: 140, fallback: [455, 108, 545, 124] });
+          addField("p3_emp1_to", p3, "Employment Record 1", "To (mm/yy)", "mandatory", o.val, o.rect, o.pt);
 
-          o = this.rightOf(3, ["Phone Number"], { width: 100, height: 15, occurrence: 0, yMin: 110, yMax: 170, fallback: [455, 130, 550, 145] });
-          addField("p3_emp1_phone", 3, "Employment Record 1", "Employer Phone Number", "mandatory", o.val, o.rect, o.pt);
+          o = this.rightOf(p3, ["Phone Number"], { width: 100, height: 15, occurrence: 0, yMin: 110, yMax: 170, fallback: [455, 130, 550, 145] });
+          addField("p3_emp1_phone", p3, "Employment Record 1", "Employer Phone Number", "mandatory", o.val, o.rect, o.pt);
 
-          o = this.rightOf(3, ["Postal Code:"], { width: 100, height: 14, occurrence: 0, yMin: 135, yMax: 175, fallback: [480, 148, 555, 162] });
-          addField("p3_emp1_postal", 3, "Employment Record 1", "Employer Postal Code", "mandatory", o.val, o.rect, o.pt);
+          o = this.rightOf(p3, ["Postal Code:"], { width: 100, height: 14, occurrence: 0, yMin: 135, yMax: 175, fallback: [480, 148, 555, 162] });
+          addField("p3_emp1_postal", p3, "Employment Record 1", "Employer Postal Code", "mandatory", o.val, o.rect, o.pt);
 
-          o = this.below(3, ["Supervisor Name & Title"], { width: 230, height: 16, occurrence: 0, yMin: 200, yMax: 255, fallback: [48, 232, 278, 248] });
-          addField("p3_emp1_sup_name", 3, "Employment Record 1", "Supervisor Name & Title", "mandatory", o.val, o.rect, o.pt);
+          o = this.below(p3, ["Supervisor Name & Title"], { width: 230, height: 16, occurrence: 0, yMin: 200, yMax: 255, fallback: [48, 232, 278, 248] });
+          addField("p3_emp1_sup_name", p3, "Employment Record 1", "Supervisor Name & Title", "mandatory", o.val, o.rect, o.pt);
 
-          o = this.below(3, ["HR Manager Name"], { width: 180, height: 16, occurrence: 0, yMin: 200, yMax: 255, fallback: [360, 232, 540, 248] });
-          addField("p3_emp1_hr_name", 3, "Employment Record 1", "HR Manager Name", "mandatory", o.val, o.rect, o.pt);
+          o = this.below(p3, ["HR Manager Name"], { width: 180, height: 16, occurrence: 0, yMin: 200, yMax: 255, fallback: [360, 232, 540, 248] });
+          addField("p3_emp1_hr_name", p3, "Employment Record 1", "HR Manager Name", "mandatory", o.val, o.rect, o.pt);
 
-          o = this.below(3, ["Supervisor's Phone Number"], { width: 230, height: 16, occurrence: 0, yMin: 235, yMax: 285, fallback: [48, 263, 278, 279] });
-          addField("p3_emp1_sup_phone", 3, "Employment Record 1", "Supervisor's Phone Number", "mandatory", o.val, o.rect, o.pt);
+          o = this.below(p3, ["Supervisor's Phone Number"], { width: 230, height: 16, occurrence: 0, yMin: 235, yMax: 285, fallback: [48, 263, 278, 279] });
+          addField("p3_emp1_sup_phone", p3, "Employment Record 1", "Supervisor's Phone Number", "mandatory", o.val, o.rect, o.pt);
 
-          o = this.below(3, ["HR Manager Phone Number"], { width: 180, height: 16, occurrence: 0, yMin: 235, yMax: 285, fallback: [360, 263, 540, 279] });
-          addField("p3_emp1_hr_phone", 3, "Employment Record 1", "HR Manager Phone Number", "mandatory", o.val, o.rect, o.pt);
+          o = this.below(p3, ["HR Manager Phone Number"], { width: 180, height: 16, occurrence: 0, yMin: 235, yMax: 285, fallback: [360, 263, 540, 279] });
+          addField("p3_emp1_hr_phone", p3, "Employment Record 1", "HR Manager Phone Number", "mandatory", o.val, o.rect, o.pt);
         }
 
-        o = this.below(3, ["Employer name:"], { width: 180, height: 16, occurrence: 0, yMin: 290, yMax: 370, fallback: [48, 330, 228, 346] });
-        addField("p3_emp2_name", 3, "Employment Record 2", "Employer 2 Name (Optional)", "optional", o.val, o.rect, o.pt);
+        o = this.below(p3, ["Employer name:"], { width: 180, height: 16, occurrence: 0, yMin: 290, yMax: 370, fallback: [48, 330, 228, 346] });
+        addField("p3_emp2_name", p3, "Employment Record 2", "Employer 2 Name (Optional)", "optional", o.val, o.rect, o.pt);
 
-        o = this.rightOf(3, ["Physical Disability Y/N):"], { width: 80, height: 14, fallback: [150, 528, 230, 542] });
-        addField("p3_med_disab", 3, "Medical History", "Physical Disability (Y/N)", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p3, ["Physical Disability Y/N):"], { width: 80, height: 14, fallback: [150, 528, 230, 542] });
+        addField("p3_med_disab", p3, "Medical History", "Physical Disability (Y/N)", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(3, ["Major surgery undergone, if any:"], { width: 200, height: 14, fallback: [180, 544, 380, 558] });
-        addField("p3_med_surgery", 3, "Medical History", "Major Surgery Undergone", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p3, ["Major surgery undergone, if any:"], { width: 200, height: 14, fallback: [180, 544, 380, 558] });
+        addField("p3_med_surgery", p3, "Medical History", "Major Surgery Undergone", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(3, ["Major illness suffered in the past 3 years, if any:"], { width: 200, height: 14, fallback: [240, 560, 440, 574] });
-        addField("p3_med_illness", 3, "Medical History", "Major Illness in Past 3 Years", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p3, ["Major illness suffered in the past 3 years, if any:"], { width: 200, height: 14, fallback: [240, 560, 440, 574] });
+        addField("p3_med_illness", p3, "Medical History", "Major Illness in Past 3 Years", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(3, ["Name:"], { width: 180, height: 14, occurrence: 0, yMin: 590, yMax: 630, fallback: [85, 600, 265, 614] });
-        addField("p3_rel_ardom", 3, "Relatives at Ardom", "Relative working at Ardom (NA if none)", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p3, ["Name:"], { width: 180, height: 14, occurrence: 0, yMin: 590, yMax: 630, fallback: [85, 600, 265, 614] });
+        addField("p3_rel_ardom", p3, "Relatives at Ardom", "Relative working at Ardom (NA if none)", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(3, ["Relationship:"], { width: 180, height: 14, occurrence: 0, yMin: 605, yMax: 645, fallback: [110, 614, 280, 628] });
-        addField("p3_rel_ardom_rel", 3, "Relatives at Ardom", "Relative Relationship", "optional", o.val, o.rect, o.pt);
+        o = this.rightOf(p3, ["Relationship:"], { width: 180, height: 14, occurrence: 0, yMin: 605, yMax: 645, fallback: [110, 614, 280, 628] });
+        addField("p3_rel_ardom_rel", p3, "Relatives at Ardom", "Relative Relationship", "optional", o.val, o.rect, o.pt);
 
-        addField("p3_hindi_speak", 3, "Languages", "Hindi - Speak (Y/N)", "mandatory", this.textInRect(3, [415, 685, 545, 712]), [415, 688, 545, 708], [422, 704]);
-        addField("p3_lang3_name", 3, "Languages", "Language 3 Name (Optional)", "optional", this.textInRect(3, [88, 725, 160, 745]).replace(/3_+/g, ""), [88, 726, 160, 743], [90, 740]);
-        addField("p3_lang4_name", 3, "Languages", "Language 4 Name (Optional)", "optional", this.textInRect(3, [88, 745, 160, 765]).replace(/4_+/g, ""), [88, 746, 160, 763], [90, 760]);
+        addScaledField("p3_hindi_speak", p3, "Languages", "Hindi - Speak (Y/N)", "mandatory", [415, 685, 545, 712], [415, 688, 545, 708], [422, 704]);
+        const l3Rect = this.scaleRect(p3, [88, 725, 160, 745]);
+        addField("p3_lang3_name", p3, "Languages", "Language 3 Name (Optional)", "optional", this.textInRect(p3, l3Rect).replace(/3_+/g, ""), this.scaleRect(p3, [88, 726, 160, 743]), this.scalePt(p3, [90, 740]));
+        const l4Rect = this.scaleRect(p3, [88, 745, 160, 765]);
+        addField("p3_lang4_name", p3, "Languages", "Language 4 Name (Optional)", "optional", this.textInRect(p3, l4Rect).replace(/4_+/g, ""), this.scaleRect(p3, [88, 746, 160, 763]), this.scalePt(p3, [90, 760]));
       }
 
       // =====================================================================
       // PAGE 4
       // =====================================================================
-      if (this.pageCount >= 4) {
-        addField("p4_ref1_name", 4, "References", "Reference 1 - Name", "mandatory", this.textInRect(4, [185, 70, 365, 95]), [188, 72, 360, 92], [192, 86]);
-        addField("p4_ref1_comp", 4, "References", "Reference 1 - Company/College", "mandatory", this.textInRect(4, [185, 95, 365, 125]), [188, 98, 360, 122], [192, 114]);
-        addField("p4_ref1_desig", 4, "References", "Reference 1 - Designation", "mandatory", this.textInRect(4, [185, 125, 365, 155]), [188, 128, 360, 152], [192, 144]);
-        addField("p4_ref1_email", 4, "References", "Reference 1 - Email ID", "mandatory", this.textInRect(4, [185, 155, 365, 185]), [188, 158, 360, 182], [192, 174]);
-        addField("p4_ref1_mob", 4, "References", "Reference 1 - Mobile No.", "mandatory", this.textInRect(4, [185, 185, 365, 218]), [188, 188, 360, 214], [192, 204]);
+      const p4 = pg(4);
+      if (p4) {
+        addScaledField("p4_ref1_name", p4, "References", "Reference 1 - Name", "mandatory", [185, 70, 365, 95], [188, 72, 360, 92], [192, 86]);
+        addScaledField("p4_ref1_comp", p4, "References", "Reference 1 - Company/College", "mandatory", [185, 95, 365, 125], [188, 98, 360, 122], [192, 114]);
+        addScaledField("p4_ref1_desig", p4, "References", "Reference 1 - Designation", "mandatory", [185, 125, 365, 155], [188, 128, 360, 152], [192, 144]);
+        addScaledField("p4_ref1_email", p4, "References", "Reference 1 - Email ID", "mandatory", [185, 155, 365, 185], [188, 158, 360, 182], [192, 174]);
+        addScaledField("p4_ref1_mob", p4, "References", "Reference 1 - Mobile No.", "mandatory", [185, 185, 365, 218], [188, 188, 360, 214], [192, 204]);
 
-        addField("p4_ref2_name", 4, "References", "Reference 2 - Name", "mandatory", this.textInRect(4, [365, 70, 548, 95]), [370, 72, 545, 92], [374, 86]);
-        addField("p4_ref2_comp", 4, "References", "Reference 2 - Company/College", "mandatory", this.textInRect(4, [365, 95, 548, 125]), [370, 98, 545, 122], [374, 114]);
-        addField("p4_ref2_desig", 4, "References", "Reference 2 - Designation", "mandatory", this.textInRect(4, [365, 125, 548, 155]), [370, 128, 545, 152], [374, 144]);
-        addField("p4_ref2_email", 4, "References", "Reference 2 - Email ID", "mandatory", this.textInRect(4, [365, 155, 548, 185]), [370, 158, 545, 182], [374, 174]);
-        addField("p4_ref2_mob", 4, "References", "Reference 2 - Mobile No.", "mandatory", this.textInRect(4, [365, 185, 548, 218]), [370, 188, 545, 214], [374, 204]);
+        addScaledField("p4_ref2_name", p4, "References", "Reference 2 - Name", "mandatory", [365, 70, 548, 95], [370, 72, 545, 92], [374, 86]);
+        addScaledField("p4_ref2_comp", p4, "References", "Reference 2 - Company/College", "mandatory", [365, 95, 548, 125], [370, 98, 545, 122], [374, 114]);
+        addScaledField("p4_ref2_desig", p4, "References", "Reference 2 - Designation", "mandatory", [365, 125, 548, 155], [370, 128, 545, 152], [374, 144]);
+        addScaledField("p4_ref2_email", p4, "References", "Reference 2 - Email ID", "mandatory", [365, 155, 548, 185], [370, 158, 545, 182], [374, 174]);
+        addScaledField("p4_ref2_mob", p4, "References", "Reference 2 - Mobile No.", "mandatory", [365, 185, 548, 218], [370, 188, 545, 214], [374, 204]);
 
-        let o = this.below(4, ["Achievements or initiatives:"], { width: 480, height: 20, dy: 2, fallback: [48, 275, 528, 295] });
-        addField("p4_achievements", 4, "Personal Profile (Optional)", "Achievements or Initiatives", "optional", o.val, o.rect, o.pt);
+        let o = this.below(p4, ["Achievements or initiatives:"], { width: 480, height: 20, dy: 2, fallback: [48, 275, 528, 295] });
+        addField("p4_achievements", p4, "Personal Profile (Optional)", "Achievements or Initiatives", "optional", o.val, o.rect, o.pt);
 
-        o = this.below(4, ["Hobbies:"], { width: 480, height: 20, dy: 2, fallback: [48, 310, 528, 330] });
-        addField("p4_hobbies", 4, "Personal Profile (Optional)", "Hobbies", "optional", o.val, o.rect, o.pt);
+        o = this.below(p4, ["Hobbies:"], { width: 480, height: 20, dy: 2, fallback: [48, 310, 528, 330] });
+        addField("p4_hobbies", p4, "Personal Profile (Optional)", "Hobbies", "optional", o.val, o.rect, o.pt);
 
-        o = this.below(4, ["Strengths:"], { width: 480, height: 20, dy: 2, fallback: [48, 345, 528, 365] });
-        addField("p4_strengths", 4, "Personal Profile (Optional)", "Strengths", "optional", o.val, o.rect, o.pt);
+        o = this.below(p4, ["Strengths:"], { width: 480, height: 20, dy: 2, fallback: [48, 345, 528, 365] });
+        addField("p4_strengths", p4, "Personal Profile (Optional)", "Strengths", "optional", o.val, o.rect, o.pt);
 
-        o = this.below(4, ["Weakness:"], { width: 480, height: 20, dy: 2, fallback: [48, 378, 528, 398] });
-        addField("p4_weakness", 4, "Personal Profile (Optional)", "Weakness", "optional", o.val, o.rect, o.pt);
+        o = this.below(p4, ["Weakness:"], { width: 480, height: 20, dy: 2, fallback: [48, 378, 528, 398] });
+        addField("p4_weakness", p4, "Personal Profile (Optional)", "Weakness", "optional", o.val, o.rect, o.pt);
 
-        o = this.below(4, ["dd / mm / yyyy"], { width: 120, height: 20, dy: 4, fallback: [455, 558, 545, 578] });
-        addField("p4_date", 4, "Authorization", "Authorization Date", "mandatory", o.val, o.rect, o.pt);
+        o = this.below(p4, ["dd / mm / yyyy"], { width: 120, height: 20, dy: 4, fallback: [455, 558, 545, 578] });
+        addField("p4_date", p4, "Authorization", "Authorization Date", "mandatory", o.val, o.rect, o.pt);
       }
 
       // =====================================================================
       // PAGE 5
       // =====================================================================
-      if (this.pageCount >= 5) {
-        let o = this.rightOf(5, ["Date"], { width: 120, height: 16, yMax: 70, fallback: [440, 35, 545, 51] });
+      const p5 = pg(5);
+      if (p5) {
+        let o = this.rightOf(p5, ["Date"], { width: 120, height: 16, yMax: 70, fallback: [440, 35, 545, 51] });
         o.val = o.val.replace(/[.…]+/g, "").replace(/\bDate\b/gi, "").trim();
-        addField("p5_date_top", 5, "Bank & Joining Declaration", "Declaration Date", "mandatory", o.val, o.rect, o.pt);
+        addField("p5_date_top", p5, "Bank & Joining Declaration", "Declaration Date", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(5, ["confirm that I"], { width: 180, height: 16, fallback: [125, 168, 305, 184] });
+        o = this.rightOf(p5, ["confirm that I"], { width: 180, height: 16, fallback: [125, 168, 305, 184] });
         o.val = o.val.replace(/\(name\)|_/gi, "").replace(/^I\s+/i, "").trim();
-        addField("p5_name", 5, "Bank & Joining Declaration", "Candidate Name", "mandatory", o.val, o.rect, o.pt);
+        addField("p5_name", p5, "Bank & Joining Declaration", "Candidate Name", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(5, ["with effect from."], { width: 90, height: 16, fallback: [175, 184, 265, 200] });
+        o = this.rightOf(p5, ["with effect from."], { width: 90, height: 16, fallback: [175, 184, 265, 200] });
         o.val = o.val.replace(/\(Date\)\.?|_/gi, "").trim();
-        addField("p5_doj", 5, "Bank & Joining Declaration", "Date of Joining", "mandatory", o.val, o.rect, o.pt);
+        addField("p5_doj", p5, "Bank & Joining Declaration", "Date of Joining", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(5, ["Account Number:"], { width: 150, height: 16, fallback: [115, 224, 265, 240] });
+        o = this.rightOf(p5, ["Account Number:"], { width: 150, height: 16, fallback: [115, 224, 265, 240] });
         o.val = o.val.replace(/_/g, "").replace(/^-+/, "").trim();
-        addField("p5_bank_ac", 5, "Bank & Joining Declaration", "Bank Account Number", "mandatory", o.val, o.rect, o.pt);
+        addField("p5_bank_ac", p5, "Bank & Joining Declaration", "Bank Account Number", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(5, ["IFSC Code:"], { width: 130, height: 16, fallback: [325, 224, 455, 240] });
+        o = this.rightOf(p5, ["IFSC Code:"], { width: 130, height: 16, fallback: [325, 224, 455, 240] });
         o.val = o.val.replace(/_/g, "").replace(/^-+/, "").trim();
-        addField("p5_ifsc", 5, "Bank & Joining Declaration", "IFSC Code", "mandatory", o.val, o.rect, o.pt);
+        addField("p5_ifsc", p5, "Bank & Joining Declaration", "IFSC Code", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(5, ["Bank:"], { width: 150, height: 16, yMin: 240, yMax: 275, fallback: [75, 248, 225, 264] });
+        o = this.rightOf(p5, ["Bank:"], { width: 150, height: 16, yMin: 240, yMax: 275, fallback: [75, 248, 225, 264] });
         o.val = o.val.replace(/_/g, "").trim();
-        addField("p5_bank_name", 5, "Bank & Joining Declaration", "Bank Name", "mandatory", o.val, o.rect, o.pt);
+        addField("p5_bank_name", p5, "Bank & Joining Declaration", "Bank Name", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(5, ["CUG Mobile No. (Issued by Ardom):"], { width: 180, height: 15, fallback: [220, 400, 420, 415] });
-        addField("p5_asset_cug", 5, "Assets Issued", "1. CUG Mobile No. (Employer/NA)", "employer", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p5, ["CUG Mobile No. (Issued by Ardom):"], { width: 180, height: 15, fallback: [220, 400, 420, 415] });
+        addField("p5_asset_cug", p5, "Assets Issued", "1. CUG Mobile No. (Employer/NA)", "employer", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(5, ["Laptop Model/Sl. No."], { width: 180, height: 15, dx: 8, fallback: [170, 420, 390, 435] });
-        addField("p5_asset_laptop", 5, "Assets Issued", "2. Laptop Model/Sl. No. (Employer/NA)", "employer", o.val.replace(/^No\.?|_+/gi, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p5, ["Laptop Model/Sl. No."], { width: 180, height: 15, dx: 8, fallback: [170, 420, 390, 435] });
+        addField("p5_asset_laptop", p5, "Assets Issued", "2. Laptop Model/Sl. No. (Employer/NA)", "employer", o.val.replace(/^No\.?|_+/gi, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(5, ["Tool Kit"], { width: 200, height: 15, yMin: 425, yMax: 470, fallback: [115, 440, 340, 455] });
-        addField("p5_asset_toolkit", 5, "Assets Issued", "3. Tool Kit (Employer/NA)", "employer", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p5, ["Tool Kit"], { width: 200, height: 15, yMin: 425, yMax: 470, fallback: [115, 440, 340, 455] });
+        addField("p5_asset_toolkit", p5, "Assets Issued", "3. Tool Kit (Employer/NA)", "employer", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(5, ["Other Assets (if Any)"], { width: 200, height: 15, fallback: [165, 460, 385, 475] });
-        addField("p5_asset_other", 5, "Assets Issued", "4. Other Assets (Employer/NA)", "employer", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p5, ["Other Assets (if Any)"], { width: 200, height: 15, fallback: [165, 460, 385, 475] });
+        addField("p5_asset_other", p5, "Assets Issued", "4. Other Assets (Employer/NA)", "employer", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(5, ["Name:"], { width: 220, height: 16, occurrence: 0, yMin: 650, yMax: 720, fallback: [105, 675, 325, 691] });
-        addField("p5_sig_name", 5, "Bank & Joining Declaration", "Signatory Name", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p5, ["Name:"], { width: 220, height: 16, occurrence: 0, yMin: 650, yMax: 720, fallback: [105, 675, 325, 691] });
+        addField("p5_sig_name", p5, "Bank & Joining Declaration", "Signatory Name", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.below(5, ["Current Address:"], { width: 300, height: 18, dy: 2, yMin: 680, fallback: [105, 710, 405, 728] });
-        addField("p5_addr", 5, "Bank & Joining Declaration", "Current Address", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.below(p5, ["Current Address:"], { width: 300, height: 18, dy: 2, yMin: 680, fallback: [105, 710, 405, 728] });
+        addField("p5_addr", p5, "Bank & Joining Declaration", "Current Address", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(5, ["Mobile No."], { width: 180, height: 16, occurrence: 0, yMin: 720, yMax: 780, fallback: [105, 745, 285, 761] });
-        addField("p5_mobile", 5, "Bank & Joining Declaration", "Mobile No.", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p5, ["Mobile No."], { width: 180, height: 16, occurrence: 0, yMin: 720, yMax: 780, fallback: [105, 745, 285, 761] });
+        addField("p5_mobile", p5, "Bank & Joining Declaration", "Mobile No.", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
       }
 
       // =====================================================================
       // PAGE 6: ESIC Form-1
       // =====================================================================
-      if (this.pageCount >= 6) {
-        addField("p6_name", 6, "ESIC Form-1", "Insured Person Name (Field 2)", "mandatory", this.textInRect(6, [130, 142, 315, 165]), [132, 146, 312, 163], [135, 159]);
-        addField("p6_father", 6, "ESIC Form-1", "Father's/Husband's Name (Field 3)", "mandatory", this.textInRect(6, [130, 165, 315, 188]), [132, 168, 312, 185], [135, 181]);
-        addField("p6_dob", 6, "ESIC Form-1", "Date of Birth (Field 4)", "mandatory", this.textInRect(6, [45, 210, 130, 228]), [47, 211, 128, 226], [49, 223]);
-        addField("p6_pres_addr", 6, "ESIC Form-1", "Present Address (Field 7)", "mandatory", this.textInRect(6, [43, 268, 190, 286]), [43, 268, 190, 286], [45, 282]);
-        addField("p6_perm_addr", 6, "ESIC Form-1", "Permanent Address (Field 8)", "mandatory", this.textInRect(6, [192, 268, 336, 286]), [192, 268, 336, 286], [194, 282]);
+      const p6 = pg(6);
+      if (p6) {
+        const p6Shift = this.getPageAnchorShift(p6, [
+          [["2. Name", "Name in block letters"], 44, 132],
+          [["Branch Office"], 86, 306],
+          [["9. Employer", "Employer's Code"], 355, 120],
+        ]);
+        addScaledField("p6_name", p6, "ESIC Form-1", "Insured Person Name (Field 2)", "mandatory", [130, 142, 315, 165], [132, 146, 312, 163], [135, 159], 8.0, p6Shift);
+        addScaledField("p6_father", p6, "ESIC Form-1", "Father's/Husband's Name (Field 3)", "mandatory", [130, 165, 315, 188], [132, 168, 312, 185], [135, 181], 8.0, p6Shift);
+        addScaledField("p6_dob", p6, "ESIC Form-1", "Date of Birth (Field 4)", "mandatory", [45, 210, 130, 228], [47, 211, 128, 226], [49, 223], 8.0, p6Shift);
+        addScaledField("p6_pres_addr", p6, "ESIC Form-1", "Present Address (Field 7)", "mandatory", [43, 268, 190, 286], [43, 268, 190, 286], [45, 282], 8.0, p6Shift);
+        addScaledField("p6_perm_addr", p6, "ESIC Form-1", "Permanent Address (Field 8)", "mandatory", [192, 268, 336, 286], [192, 268, 336, 286], [194, 282], 8.0, p6Shift);
 
-        const ipEmail = this.textInRect(6, [108, 303, 190, 321]);
-        const ipFr = addField("p6_ip_email", 6, "ESIC Form-1", "Insured Person Phone/Email (Sec A)", "mandatory", ipEmail, [108, 303, 190, 321], [110, 317], 7.0);
-        const valBEmail = this.textInRect(6, [405, 318, 560, 340]);
+        const ipEmail = readScaled(p6, [108, 303, 190, 321], p6Shift);
+        const ipFr = addField("p6_ip_email", p6, "ESIC Form-1", "Insured Person Phone/Email (Sec A)", "mandatory", ipEmail, this.scaleRect(p6, [108, 303, 190, 321], p6Shift), this.scalePt(p6, [110, 317], p6Shift), 7.0);
+        const valBEmail = readScaled(p6, [405, 318, 560, 340], p6Shift);
         if (valBEmail.includes("@") && !ipEmail) {
           ipFr.status = "error";
           ipFr.issue_message = `Email '${valBEmail}' was mistakenly placed in Employer Sec B (12c) instead of Sec A`;
           ipFr.suggested_value = valBEmail;
         }
         if (valBEmail) {
-          const bEmailFr = addField("p6_secb_email", 6, "ESIC Form-1", "Sec B (12c) Employer Email", "employer", valBEmail, [405, 320, 560, 338], [407, 334], 7.0);
+          const bEmailFr = addField("p6_secb_email", p6, "ESIC Form-1", "Sec B (12c) Employer Email", "employer", valBEmail, this.scaleRect(p6, [405, 320, 560, 338], p6Shift), this.scalePt(p6, [407, 334], p6Shift), 7.0);
           if (valBEmail.includes("@") && raw.p1_email && valBEmail.toUpperCase() === raw.p1_email.toUpperCase()) {
             bEmailFr.status = "error";
             bEmailFr.issue_message = "Candidate email placed in Employer Sec B — click Erase to remove";
@@ -713,22 +884,27 @@
           }
         }
 
-        addField("p6_doj", 6, "ESIC Form-1", "Date of Appointment (Field 10)", "mandatory", this.textInRect(6, [380, 156, 540, 175]), [382, 158, 520, 173], [384, 170]);
-        addField("p6_nom_name", 6, "ESIC Form-1", "ESIC Nominee Name (Sec c)", "mandatory", this.textInRect(6, [45, 378, 190, 400]), [47, 380, 190, 399], [49, 395]);
-        addField("p6_nom_rel", 6, "ESIC Form-1", "ESIC Nominee Relationship (Sec c)", "mandatory", this.textInRect(6, [191, 378, 320, 400]), [193, 380, 320, 399], [195, 395]);
-        addField("p6_nom_addr", 6, "ESIC Form-1", "ESIC Nominee Address (Sec c)", "mandatory", this.textInRect(6, [340, 378, 550, 400]), [342, 380, 548, 399], [344, 395]);
+        addScaledField("p6_doj", p6, "ESIC Form-1", "Date of Appointment (Field 10)", "mandatory", [380, 156, 540, 175], [382, 158, 520, 173], [384, 170], 8.0, p6Shift);
+        addScaledField("p6_nom_name", p6, "ESIC Form-1", "ESIC Nominee Name (Sec c)", "mandatory", [45, 378, 190, 400], [47, 380, 190, 399], [49, 395], 8.0, p6Shift);
+        addScaledField("p6_nom_rel", p6, "ESIC Form-1", "ESIC Nominee Relationship (Sec c)", "mandatory", [191, 378, 320, 400], [193, 380, 320, 399], [195, 395], 8.0, p6Shift);
+        addScaledField("p6_nom_addr", p6, "ESIC Form-1", "ESIC Nominee Address (Sec c)", "mandatory", [340, 378, 550, 400], [342, 380, 548, 399], [344, 395], 8.0, p6Shift);
 
-        addField("p6_tic_name", 6, "ESIC Temp ID Card", "Temp ID Card Name", "mandatory", this.textInRect(6, [170, 610, 340, 628]), [172, 611, 338, 627], [174, 624]);
-        addField("p6_emp_code", 6, "ESIC Form-1", "Employer's Code No. (Field 9)", "employer", this.textInRect(6, [380, 130, 540, 152]), [382, 132, 535, 150], [384, 146]);
-        addField("p6_branch_office", 6, "ESIC Form-1", "Branch Office (Sec A)", "employer", this.textInRect(6, [86, 322, 190, 340]), [86, 322, 190, 340], [88, 335]);
-        addField("p6_dispensary", 6, "ESIC Form-1", "Dispensary (Sec A)", "employer", this.textInRect(6, [226, 322, 322, 340]), [226, 322, 322, 340], [228, 335]);
-        addField("p6_fam2_name", 6, "ESIC Family Particulars", "Family Member 2 Name (e.g. Mother)", "optional", this.textInRect(6, [60, 568, 170, 588]), [62, 570, 168, 586], [64, 582]);
+        addScaledField("p6_tic_name", p6, "ESIC Temp ID Card", "Temp ID Card Name", "mandatory", [170, 610, 340, 628], [172, 611, 338, 627], [174, 624], 8.0, p6Shift);
+        addScaledField("p6_emp_code", p6, "ESIC Form-1", "Employer's Code No. (Field 9)", "employer", [380, 130, 540, 152], [382, 132, 535, 150], [384, 146], 8.0, p6Shift);
+        addScaledField("p6_branch_office", p6, "ESIC Form-1", "Branch Office (Sec A)", "employer", [86, 322, 190, 340], [86, 322, 190, 340], [88, 335], 8.0, p6Shift);
+        addScaledField("p6_dispensary", p6, "ESIC Form-1", "Dispensary (Sec A)", "employer", [226, 322, 322, 340], [226, 322, 322, 340], [228, 335], 8.0, p6Shift);
+        addScaledField("p6_fam2_name", p6, "ESIC Family Particulars", "Family Member 2 Name (e.g. Mother)", "optional", [60, 568, 170, 588], [62, 570, 168, 586], [64, 582], 8.0, p6Shift);
       }
 
       // =====================================================================
       // PAGE 7: ESIC Branch Office Use & Family Continuation Table
       // =====================================================================
-      if (this.pageCount >= 7) {
+      const p7 = pg(7);
+      if (p7) {
+        const p7Shift = this.getPageAnchorShift(p7, [
+          [["1. Date of Allotment", "Date of Allotment"], 44, 444],
+          [["For Branch Office Use"], 44, 410],
+        ]);
         const p7OfficeRows = [
           ["p7_ins_date", "1. Date of Allotment of Ins. No.", [306, 440, 563, 463], [310, 456]],
           ["p7_tic_date", "2. Date of Issue of T.I.C.", [306, 466, 563, 489], [310, 482]],
@@ -736,7 +912,7 @@
           ["p7_reciprocal", "4. Reciprocal Medical Arrangements", [306, 518, 563, 551], [310, 536]],
         ];
         for (const [fid, lbl, rect, pt] of p7OfficeRows) {
-          addField(fid, 7, "ESIC Branch Office Use", lbl, "employer", this.textInRect(7, rect), rect, pt);
+          addScaledField(fid, p7, "ESIC Branch Office Use", lbl, "employer", rect, rect, pt, 8.0, p7Shift);
         }
 
         const p7RowYs = [
@@ -759,7 +935,7 @@
             ["state", `Row ${rNum} State`, [503, ry0, 565, ry1], [506, ry1 - 3]],
           ];
           for (const [ckey, clbl, crect, cpt] of cells) {
-            addField(`p7_fam${rNum}_${ckey}`, 7, "ESIC Family Table (Page 7)", clbl, "optional", this.textInRect(7, crect), crect, cpt, 7.5);
+            addScaledField(`p7_fam${rNum}_${ckey}`, p7, "ESIC Family Table (Page 7)", clbl, "optional", crect, crect, cpt, 7.5, p7Shift);
           }
         });
       }
@@ -767,154 +943,175 @@
       // =====================================================================
       // PAGES 8 & 9: EPF / EPS Form 2
       // =====================================================================
-      if (this.pageCount >= 8) {
-        let o = this.rightOf(8, ["1. Name (in Block Letters)"], { width: 220, height: 15, dx: 30, fallback: [180, 128, 400, 143] });
-        addField("p8_name", 8, "EPF Form 2 (Part A)", "Name (Field 1)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+      const p8 = pg(8);
+      if (p8) {
+        let o = this.rightOf(p8, ["1. Name (in Block Letters)"], { width: 220, height: 15, dx: 30, fallback: [180, 128, 400, 143] });
+        addField("p8_name", p8, "EPF Form 2 (Part A)", "Name (Field 1)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(8, ["2. Father's/Husband's Name"], { width: 220, height: 15, dx: 30, fallback: [180, 144, 400, 159] });
-        addField("p8_father", 8, "EPF Form 2 (Part A)", "Father's/Husband's Name (Field 2)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p8, ["2. Father's/Husband's Name"], { width: 220, height: 15, dx: 30, fallback: [180, 144, 400, 159] });
+        addField("p8_father", p8, "EPF Form 2 (Part A)", "Father's/Husband's Name (Field 2)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(8, ["6. Account No."], { width: 180, height: 15, dx: 40, fallback: [175, 200, 355, 215] });
-        addField("p8_account_no", 8, "EPF Form 2 (Part A)", "EPF Account No. (Field 6)", "conditional", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p8, ["6. Account No."], { width: 180, height: 15, dx: 40, fallback: [175, 200, 355, 215] });
+        addField("p8_account_no", p8, "EPF Form 2 (Part A)", "EPF Account No. (Field 6)", "conditional", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(8, ["8. Date of Joining"], { width: 120, height: 15, dx: 40, fallback: [170, 270, 290, 285] });
-        addField("p8_doj", 8, "EPF Form 2 (Part A)", "Date of Joining (Field 8)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p8, ["8. Date of Joining"], { width: 120, height: 15, dx: 40, fallback: [170, 270, 290, 285] });
+        addField("p8_doj", p8, "EPF Form 2 (Part A)", "Date of Joining (Field 8)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
 
-        addField("p8_nom2_name", 8, "EPF Form 2 (Part A)", "EPF Nominee 2 Name (Optional)", "optional", this.textInRect(8, [45, 480, 155, 510]), [47, 482, 152, 505], [50, 496]);
+        addScaledField("p8_nom2_name", p8, "EPF Form 2 (Part A)", "EPF Nominee 2 Name (Optional)", "optional", [45, 480, 155, 510], [47, 482, 152, 505], [50, 496]);
       }
 
-      if (this.pageCount >= 9) {
-        addField("p9_eps_fam1", 9, "EPF Form 2 (Part B - EPS)", "EPS Family Member 1 (Spouse/Child if any)", "optional", this.textInRect(9, [72, 115, 225, 148]), [74, 115, 222, 145], [76, 134]);
+      const p9 = pg(9);
+      if (p9) {
+        const p9Shift = this.getPageAnchorShift(p9, [
+          [["PART - B", "PART B"], 260, 50],
+          [["Name and address of the nominee"], 48, 320],
+        ]);
+        addScaledField("p9_eps_fam1", p9, "EPF Form 2 (Part B - EPS)", "EPS Family Member 1 (Spouse/Child if any)", "optional", [72, 115, 225, 148], [74, 115, 222, 145], [76, 134], 8.0, p9Shift);
 
-        let o = this.rightOf(9, ["Date:"], { width: 110, height: 15, yMin: 430, yMax: 480, fallback: [65, 455, 175, 470] });
-        addField("p9_sub_date", 9, "EPF Form 2 (Part B - EPS)", "Subscriber Date", "mandatory", o.val.replace(/[.…]+/g, "").trim(), o.rect, o.pt);
+        let o = this.rightOf(p9, ["Date:"], { width: 110, height: 15, yMin: 430, yMax: 480, fallback: [65, 455, 175, 470] });
+        addField("p9_sub_date", p9, "EPF Form 2 (Part B - EPS)", "Subscriber Date", "mandatory", o.val.replace(/[.…]+/g, "").trim(), o.rect, o.pt);
 
-        addField("p9_eps_nominee", 9, "EPF Form 2 (Part B - EPS)", "EPS Nominee (if no family)", "conditional", this.textInRect(9, [45, 342, 250, 420]), [48, 344, 245, 384], [52, 366]);
-        addField("p9_eps_nom_dob", 9, "EPF Form 2 (Part B - EPS)", "EPS Nominee Date of Birth", "conditional", this.textInRect(9, [255, 342, 390, 420]), [258, 344, 388, 384], [262, 366]);
-        addField("p9_eps_nom_rel", 9, "EPF Form 2 (Part B - EPS)", "EPS Nominee Relationship", "conditional", this.textInRect(9, [395, 342, 550, 420]), [398, 344, 545, 384], [402, 366]);
+        addScaledField("p9_eps_nominee", p9, "EPF Form 2 (Part B - EPS)", "EPS Nominee (if no family)", "conditional", [45, 342, 250, 420], [48, 344, 245, 384], [52, 366], 8.0, p9Shift);
+        addScaledField("p9_eps_nom_dob", p9, "EPF Form 2 (Part B - EPS)", "EPS Nominee Date of Birth", "conditional", [255, 342, 390, 420], [258, 344, 388, 384], [262, 366], 8.0, p9Shift);
+        addScaledField("p9_eps_nom_rel", p9, "EPF Form 2 (Part B - EPS)", "EPS Nominee Relationship", "conditional", [395, 342, 550, 420], [398, 344, 545, 384], [402, 366], 8.0, p9Shift);
 
-        o = this.rightOf(9, ["Place :"], { width: 110, height: 15, yMin: 550, fallback: [75, 620, 185, 635] });
-        addField("p9_emp_place", 9, "EPF Form 2 (Employer Cert)", "Employer Place", "employer", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p9, ["Place :"], { width: 110, height: 15, yMin: 550, fallback: [75, 620, 185, 635] });
+        addField("p9_emp_place", p9, "EPF Form 2 (Employer Cert)", "Employer Place", "employer", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(9, ["Designation"], { width: 130, height: 15, yMin: 650, fallback: [465, 710, 560, 725] });
-        addField("p9_emp_desig", 9, "EPF Form 2 (Employer Cert)", "Candidate Designation (detected)", "employer", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p9, ["Designation"], { width: 130, height: 15, yMin: 650, fallback: [465, 710, 560, 725] });
+        addField("p9_emp_desig", p9, "EPF Form 2 (Employer Cert)", "Candidate Designation (detected)", "employer", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
       }
 
       // =====================================================================
       // PAGES 10 & 11: Company Nomination
       // =====================================================================
-      if (this.pageCount >= 10) {
-        let o = this.rightOf(10, ["A. I,"], { width: 155, height: 14, fallback: [65, 52, 220, 66] });
-        addField("p10_name", 10, "Company Nomination", "Candidate Name", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+      const p10 = pg(10);
+      if (p10) {
+        const p10Shift = this.getPageAnchorShift(p10, [
+          [["A. I,"], 44, 52],
+          [["Part C", "PART C"], 44, 380],
+        ]);
+        let o = this.rightOf(p10, ["A. I,"], { width: 155, height: 14, fallback: [65, 52, 220, 66] });
+        addField("p10_name", p10, "Company Nomination", "Candidate Name", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        const cName = this.textInRect(10, [75, 425, 185, 455]);
-        const cAge = this.textInRect(10, [185, 425, 235, 455]);
-        const cAddr = this.textInRect(10, [235, 425, 365, 455]);
-        const cRel = this.textInRect(10, [365, 425, 440, 455]);
-        const cPct = this.textInRect(10, [440, 425, 550, 455]);
+        const cName = readScaled(p10, [75, 425, 185, 455], p10Shift);
+        const cAge = readScaled(p10, [185, 425, 235, 455], p10Shift);
+        const cAddr = readScaled(p10, [235, 425, 365, 455], p10Shift);
+        const cRel = readScaled(p10, [365, 425, 440, 455], p10Shift);
+        const cPct = readScaled(p10, [440, 425, 550, 455], p10Shift);
 
-        const p10C = addField("p10_partC_name", 10, "Company Nomination", "Part C Contingent Nominee Name", "conditional", cName, [77, 428, 183, 452], [80, 443]);
-        addField("p10_partC_age", 10, "Company Nomination", "Part C Contingent Nominee Age", "conditional", cAge, [187, 428, 233, 452], [190, 443]);
-        addField("p10_partC_addr", 10, "Company Nomination", "Part C Contingent Nominee Address", "conditional", cAddr, [237, 428, 363, 452], [240, 443]);
-        addField("p10_partC_rel", 10, "Company Nomination", "Part C Contingent Nominee Relationship", "conditional", cRel, [367, 428, 438, 452], [370, 443]);
-        addField("p10_partC_pct", 10, "Company Nomination", "Part C Contingent Proportion (%)", "conditional", cPct, [440, 428, 550, 452], [445, 443]);
+        const p10C = addField("p10_partC_name", p10, "Company Nomination", "Part C Contingent Nominee Name", "conditional", cName, this.scaleRect(p10, [77, 428, 183, 452], p10Shift), this.scalePt(p10, [80, 443], p10Shift));
+        addField("p10_partC_age", p10, "Company Nomination", "Part C Contingent Nominee Age", "conditional", cAge, this.scaleRect(p10, [187, 428, 233, 452], p10Shift), this.scalePt(p10, [190, 443], p10Shift));
+        addField("p10_partC_addr", p10, "Company Nomination", "Part C Contingent Nominee Address", "conditional", cAddr, this.scaleRect(p10, [237, 428, 363, 452], p10Shift), this.scalePt(p10, [240, 443], p10Shift));
+        addField("p10_partC_rel", p10, "Company Nomination", "Part C Contingent Nominee Relationship", "conditional", cRel, this.scaleRect(p10, [367, 428, 438, 452], p10Shift), this.scalePt(p10, [370, 443], p10Shift));
+        addField("p10_partC_pct", p10, "Company Nomination", "Part C Contingent Proportion (%)", "conditional", cPct, this.scaleRect(p10, [440, 428, 550, 452], p10Shift), this.scalePt(p10, [445, 443], p10Shift));
         if (cPct && !cName) {
           p10C.status = "error";
           p10C.issue_message = `Proportion '${cPct}%' filled in Part C, but Contingent Nominee details are blank`;
         }
       }
 
-      if (this.pageCount >= 11) {
-        let o = this.rightOf(11, ["Name of Employee"], { width: 180, height: 15, yMin: 580, fallback: [140, 645, 320, 660] });
-        addField("p11_name", 11, "Company Nomination", "Name of Employee", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+      const p11 = pg(11);
+      if (p11) {
+        let o = this.rightOf(p11, ["Name of Employee"], { width: 180, height: 15, yMin: 580, fallback: [140, 645, 320, 660] });
+        addField("p11_name", p11, "Company Nomination", "Name of Employee", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(11, ["Place:"], { width: 140, height: 15, yMin: 620, fallback: [75, 680, 215, 695] });
-        addField("p11_place", 11, "Company Nomination", "Place", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p11, ["Place:"], { width: 140, height: 15, yMin: 620, fallback: [75, 680, 215, 695] });
+        addField("p11_place", p11, "Company Nomination", "Place", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(11, ["Date:"], { width: 120, height: 15, yMin: 640, fallback: [75, 698, 195, 713] });
-        addField("p11_date", 11, "Company Nomination", "Date", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p11, ["Date:"], { width: 120, height: 15, yMin: 640, fallback: [75, 698, 195, 713] });
+        addField("p11_date", p11, "Company Nomination", "Date", "mandatory", o.val, o.rect, o.pt);
       }
 
       // =====================================================================
       // PAGES 12-15: NDA & Undertaking
       // =====================================================================
-      if (this.pageCount >= 12) {
-        let o = this.rightOf(12, ["I,"], { width: 175, height: 14, yMin: 100, yMax: 165, fallback: [55, 130, 230, 144] });
-        addField("p12_name", 12, "NDA Agreement", "Candidate Name (Page 12)", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+      const p12 = pg(12);
+      if (p12) {
+        let o = this.rightOf(p12, ["I,"], { width: 175, height: 14, yMin: 100, yMax: 165, fallback: [55, 130, 230, 144] });
+        addField("p12_name", p12, "NDA Agreement", "Candidate Name (Page 12)", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(12, ["S/o"], { width: 175, height: 14, yMin: 100, yMax: 165, fallback: [260, 130, 435, 144] });
-        addField("p12_father", 12, "NDA Agreement", "Father's Name (Page 12)", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p12, ["S/o"], { width: 175, height: 14, yMin: 100, yMax: 165, fallback: [260, 130, 435, 144] });
+        addField("p12_father", p12, "NDA Agreement", "Father's Name (Page 12)", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
       }
 
-      if (this.pageCount >= 14) {
-        let o = this.rightOf(14, ["Name:"], { width: 180, height: 14, yMin: 490, fallback: [300, 520, 480, 534] });
-        addField("p14_name", 14, "NDA Agreement", "Signatory Name (Page 14)", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+      const p14 = pg(14);
+      if (p14) {
+        let o = this.rightOf(p14, ["Name:"], { width: 180, height: 14, yMin: 490, fallback: [300, 520, 480, 534] });
+        addField("p14_name", p14, "NDA Agreement", "Signatory Name (Page 14)", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
       }
 
-      if (this.pageCount >= 15) {
-        let o = this.rightOf(15, ["I,"], { width: 170, height: 14, yMin: 70, yMax: 135, fallback: [55, 100, 225, 114] });
-        addField("p15_name_top", 15, "Undertaking & Integrity Pledge", "Candidate Name (Top)", "mandatory", o.val.replace(/\backnowledge\b|_/gi, "").trim(), o.rect, o.pt);
+      const p15 = pg(15);
+      if (p15) {
+        let o = this.rightOf(p15, ["I,"], { width: 170, height: 14, yMin: 70, yMax: 135, fallback: [55, 100, 225, 114] });
+        addField("p15_name_top", p15, "Undertaking & Integrity Pledge", "Candidate Name (Top)", "mandatory", o.val.replace(/\backnowledge\b|_/gi, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(15, ["Name :"], { width: 150, height: 15, yMin: 580, fallback: [80, 622, 230, 637] });
-        addField("p15_name_bot", 15, "Undertaking & Integrity Pledge", "Candidate Name (Bottom)", "mandatory", o.val.replace(/Signature:?|_/gi, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p15, ["Name :"], { width: 150, height: 15, yMin: 580, fallback: [80, 622, 230, 637] });
+        addField("p15_name_bot", p15, "Undertaking & Integrity Pledge", "Candidate Name (Bottom)", "mandatory", o.val.replace(/Signature:?|_/gi, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(15, ["Date:"], { width: 120, height: 15, yMin: 600, fallback: [75, 645, 195, 660] });
-        addField("p15_date", 15, "Undertaking & Integrity Pledge", "Date", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p15, ["Date:"], { width: 120, height: 15, yMin: 600, fallback: [75, 645, 195, 660] });
+        addField("p15_date", p15, "Undertaking & Integrity Pledge", "Date", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(15, ["Place:"], { width: 140, height: 15, yMin: 620, fallback: [75, 662, 215, 677] });
-        addField("p15_place", 15, "Undertaking & Integrity Pledge", "Place", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p15, ["Place:"], { width: 140, height: 15, yMin: 620, fallback: [75, 662, 215, 677] });
+        addField("p15_place", p15, "Undertaking & Integrity Pledge", "Place", "mandatory", o.val, o.rect, o.pt);
       }
 
       // =====================================================================
       // PAGES 16-18: Gratuity Form 'F'
       // =====================================================================
-      if (this.pageCount >= 16) {
-        let o = this.rightOf(16, ["Shri/Shrimati/Kumari"], { width: 200, height: 14, yMin: 110, yMax: 170, fallback: [155, 130, 355, 144] });
-        addField("p16_name", 16, "Gratuity Form 'F'", "Employee Name (Top)", "mandatory", o.val.replace(/[.…]+/g, "").trim(), o.rect, o.pt);
+      const p16 = pg(16);
+      if (p16) {
+        let o = this.rightOf(p16, ["Shri/Shrimati/Kumari"], { width: 200, height: 14, yMin: 110, yMax: 170, fallback: [155, 130, 355, 144] });
+        addField("p16_name", p16, "Gratuity Form 'F'", "Employee Name (Top)", "mandatory", o.val.replace(/[.…]+/g, "").trim(), o.rect, o.pt);
 
-        addField("p16_nom_name", 16, "Gratuity Form 'F'", "Gratuity Nominee Name & Address", "mandatory", this.textInRect(16, [56, 398, 250, 430]), [56, 399, 248, 429], [58, 414], 7.5);
-        addField("p16_nom_rel", 16, "Gratuity Form 'F'", "Gratuity Nominee Relationship", "mandatory", this.textInRect(16, [252, 398, 330, 430]), [254, 399, 328, 429], [257, 414]);
-        addField("p16_nom_age", 16, "Gratuity Form 'F'", "Gratuity Nominee Age", "mandatory", this.textInRect(16, [332, 398, 390, 430]), [334, 399, 388, 429], [337, 414]);
-        addField("p16_nom_pct", 16, "Gratuity Form 'F'", "Gratuity Proportion (%)", "mandatory", this.textInRect(16, [392, 398, 550, 430]), [394, 399, 545, 429], [398, 414]);
-        addField("p16_nom2_name", 16, "Gratuity Form 'F'", "Gratuity Nominee 2 (Optional)", "optional", this.textInRect(16, [56, 432, 250, 464]), [56, 433, 248, 462], [58, 448], 7.5);
+        addScaledField("p16_nom_name", p16, "Gratuity Form 'F'", "Gratuity Nominee Name & Address", "mandatory", [56, 398, 250, 430], [56, 399, 248, 429], [58, 414], 7.5);
+        addScaledField("p16_nom_rel", p16, "Gratuity Form 'F'", "Gratuity Nominee Relationship", "mandatory", [252, 398, 330, 430], [254, 399, 328, 429], [257, 414]);
+        addScaledField("p16_nom_age", p16, "Gratuity Form 'F'", "Gratuity Nominee Age", "mandatory", [332, 398, 390, 430], [334, 399, 388, 429], [337, 414]);
+        addScaledField("p16_nom_pct", p16, "Gratuity Form 'F'", "Gratuity Proportion (%)", "mandatory", [392, 398, 550, 430], [394, 399, 545, 429], [398, 414]);
+        addScaledField("p16_nom2_name", p16, "Gratuity Form 'F'", "Gratuity Nominee 2 (Optional)", "optional", [56, 432, 250, 464], [56, 433, 248, 462], [58, 448], 7.5);
       }
 
-      if (this.pageCount >= 17) {
-        let o = this.rightOf(17, ["5. Department/Branch/Section where employed."], { width: 180, height: 15, fallback: [260, 75, 440, 90] });
-        addField("p17_dept", 17, "Gratuity Form 'F' (Page 2)", "Department / Branch / Section", "mandatory", o.val, o.rect, o.pt);
+      const p17 = pg(17);
+      if (p17) {
+        const p17Shift = this.getPageAnchorShift(p17, [
+          [["5. Department/Branch/Section"], 48, 77],
+          [["Witnesses"], 48, 390],
+        ]);
+        let o = this.rightOf(p17, ["5. Department/Branch/Section where employed."], { width: 180, height: 15, fallback: [260, 75, 440, 90] });
+        addField("p17_dept", p17, "Gratuity Form 'F' (Page 2)", "Department / Branch / Section", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(17, ["6. Post held with Ticket or Serial No., if any."], { width: 180, height: 15, fallback: [260, 95, 440, 110] });
-        addField("p17_post", 17, "Gratuity Form 'F' (Page 2)", "Post Held", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p17, ["6. Post held with Ticket or Serial No., if any."], { width: 180, height: 15, fallback: [260, 95, 440, 110] });
+        addField("p17_post", p17, "Gratuity Form 'F' (Page 2)", "Post Held", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(17, ["Village/City:"], { width: 250, height: 14, fallback: [115, 190, 365, 204] });
-        addField("p17_village", 17, "Gratuity Form 'F' (Page 2)", "Village / City", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p17, ["Village/City:"], { width: 250, height: 14, fallback: [115, 190, 365, 204] });
+        addField("p17_village", p17, "Gratuity Form 'F' (Page 2)", "Village / City", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(17, ["Thana:"], { width: 250, height: 14, fallback: [115, 210, 365, 224] });
-        addField("p17_thana", 17, "Gratuity Form 'F' (Page 2)", "Thana", "conditional", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p17, ["Thana:"], { width: 250, height: 14, fallback: [115, 210, 365, 224] });
+        addField("p17_thana", p17, "Gratuity Form 'F' (Page 2)", "Thana", "conditional", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(17, ["Sub-division:"], { width: 250, height: 14, fallback: [125, 230, 375, 244] });
-        addField("p17_subdiv", 17, "Gratuity Form 'F' (Page 2)", "Sub-division", "conditional", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p17, ["Sub-division:"], { width: 250, height: 14, fallback: [125, 230, 375, 244] });
+        addField("p17_subdiv", p17, "Gratuity Form 'F' (Page 2)", "Sub-division", "conditional", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(17, ["Post Office:"], { width: 250, height: 14, fallback: [120, 250, 370, 264] });
-        addField("p17_po", 17, "Gratuity Form 'F' (Page 2)", "Post Office", "conditional", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p17, ["Post Office:"], { width: 250, height: 14, fallback: [120, 250, 370, 264] });
+        addField("p17_po", p17, "Gratuity Form 'F' (Page 2)", "Post Office", "conditional", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(17, ["District:"], { width: 250, height: 14, fallback: [110, 270, 360, 284] });
-        addField("p17_district", 17, "Gratuity Form 'F' (Page 2)", "District", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p17, ["District:"], { width: 250, height: 14, fallback: [110, 270, 360, 284] });
+        addField("p17_district", p17, "Gratuity Form 'F' (Page 2)", "District", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(17, ["State:"], { width: 250, height: 14, yMin: 270, yMax: 320, fallback: [105, 290, 355, 304] });
-        addField("p17_state", 17, "Gratuity Form 'F' (Page 2)", "State", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
+        o = this.rightOf(p17, ["State:"], { width: 250, height: 14, yMin: 270, yMax: 320, fallback: [105, 290, 355, 304] });
+        addField("p17_state", p17, "Gratuity Form 'F' (Page 2)", "State", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.rightOf(17, ["Place"], { width: 130, height: 14, occurrence: 0, yMin: 310, yMax: 355, fallback: [75, 320, 205, 334] });
-        addField("p17_place", 17, "Gratuity Form 'F' (Page 2)", "Employee Place", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p17, ["Place"], { width: 130, height: 14, occurrence: 0, yMin: 310, yMax: 355, fallback: [75, 320, 205, 334] });
+        addField("p17_place", p17, "Gratuity Form 'F' (Page 2)", "Employee Place", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(17, ["Date"], { width: 130, height: 14, occurrence: 0, yMin: 325, yMax: 370, fallback: [75, 338, 205, 352] });
-        addField("p17_date", 17, "Gratuity Form 'F' (Page 2)", "Employee Date", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p17, ["Date"], { width: 130, height: 14, occurrence: 0, yMin: 325, yMax: 370, fallback: [75, 338, 205, 352] });
+        addField("p17_date", p17, "Gratuity Form 'F' (Page 2)", "Employee Date", "mandatory", o.val, o.rect, o.pt);
 
-        const p17Text = norm(this.fullTextByPage[17] || "").toUpperCase();
+        const p17Text = norm(this.fullTextByPage[p17] || "").toUpperCase();
         const hasP17Sig = p17Text.includes("SIGNED WITH AADHAAR");
         fields.push({
           id: "p17_signature",
-          page: 17,
+          page: p17,
           section: "Gratuity Form 'F' (Page 2)",
           label: "Employee Signature / eSign",
           category: "mandatory",
@@ -922,67 +1119,68 @@
           status: hasP17Sig ? "filled" : "missing",
           issue_message: hasP17Sig ? "" : "Page 17 is missing Employee Signature / eSign",
           suggested_value: "",
-          insert_point: [420, 345],
-          rect: [400, 320, 545, 355],
+          insert_point: this.scalePt(p17, [420, 345], p17Shift),
+          rect: this.scaleRect(p17, [400, 320, 545, 355], p17Shift),
           replace_existing: false,
           font_size: 8.0,
         });
 
-        addField("p17_witness1", 17, "Gratuity Form 'F' (Page 2)", "Witness 1 Name, Address & Signature", "mandatory", this.textInRect(17, [56, 422, 298, 456]), [56, 423, 296, 455], [58, 439]);
-        addField("p17_witness2", 17, "Gratuity Form 'F' (Page 2)", "Witness 2 Name, Address & Signature", "mandatory", this.textInRect(17, [56, 458, 298, 492]), [56, 459, 296, 491], [58, 475]);
+        addScaledField("p17_witness1", p17, "Gratuity Form 'F' (Page 2)", "Witness 1 Name, Address & Signature", "mandatory", [56, 422, 298, 456], [56, 423, 296, 455], [58, 439], 8.0, p17Shift);
+        addScaledField("p17_witness2", p17, "Gratuity Form 'F' (Page 2)", "Witness 2 Name, Address & Signature", "mandatory", [56, 458, 298, 492], [56, 459, 296, 491], [58, 475], 8.0, p17Shift);
 
-        o = this.rightOf(17, ["Place"], { width: 130, height: 14, occurrence: 0, yMin: 475, yMax: 515, fallback: [75, 485, 205, 499] });
-        addField("p17_wit_place", 17, "Gratuity Form 'F' (Page 2)", "Witness Place", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p17, ["Place"], { width: 130, height: 14, occurrence: 0, yMin: 475, yMax: 515, fallback: [75, 485, 205, 499] });
+        addField("p17_wit_place", p17, "Gratuity Form 'F' (Page 2)", "Witness Place", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(17, ["Date"], { width: 130, height: 14, occurrence: 0, yMin: 490, yMax: 530, fallback: [75, 502, 205, 516] });
-        addField("p17_wit_date", 17, "Gratuity Form 'F' (Page 2)", "Witness Date", "mandatory", o.val, o.rect, o.pt);
+        o = this.rightOf(p17, ["Date"], { width: 130, height: 14, occurrence: 0, yMin: 490, yMax: 530, fallback: [75, 502, 205, 516] });
+        addField("p17_wit_date", p17, "Gratuity Form 'F' (Page 2)", "Witness Date", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(17, ["Employer's Reference No., if any."], { width: 180, height: 15, fallback: [200, 570, 380, 585] });
-        addField("p17_emp_ref", 17, "Gratuity Form 'F' (Employer)", "Employer Reference No.", "employer", o.val, o.rect, o.pt);
+        o = this.rightOf(p17, ["Employer's Reference No., if any."], { width: 180, height: 15, fallback: [200, 570, 380, 585] });
+        addField("p17_emp_ref", p17, "Gratuity Form 'F' (Employer)", "Employer Reference No.", "employer", o.val, o.rect, o.pt);
 
-        o = this.rightOf(17, ["Designation."], { width: 140, height: 15, yMin: 600, fallback: [460, 625, 560, 640] });
-        addField("p17_emp_desig", 17, "Gratuity Form 'F' (Employer)", "Authorised Officer Designation", "employer", o.val, o.rect, o.pt);
+        o = this.rightOf(p17, ["Designation."], { width: 140, height: 15, yMin: 600, fallback: [460, 625, 560, 640] });
+        addField("p17_emp_desig", p17, "Gratuity Form 'F' (Employer)", "Authorised Officer Designation", "employer", o.val, o.rect, o.pt);
 
-        o = this.rightOf(17, ["Date"], { width: 120, height: 15, occurrence: 0, yMin: 620, yMax: 670, fallback: [75, 640, 195, 655] });
-        addField("p17_emp_date", 17, "Gratuity Form 'F' (Employer)", "Employer Certificate Date", "employer", o.val, o.rect, o.pt);
+        o = this.rightOf(p17, ["Date"], { width: 120, height: 15, occurrence: 0, yMin: 620, yMax: 670, fallback: [75, 640, 195, 655] });
+        addField("p17_emp_date", p17, "Gratuity Form 'F' (Employer)", "Employer Certificate Date", "employer", o.val, o.rect, o.pt);
       }
 
-      if (this.pageCount >= 18) {
-        let o = this.rightOf(18, ["Date"], { width: 120, height: 15, yMin: 110, yMax: 160, fallback: [75, 130, 195, 145] });
-        addField("p18_date", 18, "Gratuity Form 'F' (Ack)", "Acknowledgement Date", "mandatory", o.val, o.rect, o.pt);
+      const p18 = pg(18);
+      if (p18) {
+        let o = this.rightOf(p18, ["Date"], { width: 120, height: 15, yMin: 110, yMax: 160, fallback: [75, 130, 195, 145] });
+        addField("p18_date", p18, "Gratuity Form 'F' (Ack)", "Acknowledgement Date", "mandatory", o.val, o.rect, o.pt);
       }
 
       // =====================================================================
       // MASTER PROFILE & CROSS-PAGE VALIDATION + AUTO-FILL
       // =====================================================================
       const master = {
-        name: raw.p1_name || raw.p5_name || "",
-        father_name: raw.p1_father_name || "",
+        name: raw.p1_name || raw.p5_name || raw.p6_name || raw.p8_name || raw.p10_name || raw.p16_name || "",
+        father_name: raw.p1_father_name || raw.p6_father || raw.p8_father || "",
         mother_name: raw.p1_mother_name || "",
-        dob: raw.p1_dob || "",
+        dob: raw.p1_dob || raw.p6_dob || "",
         email: raw.p1_email || "",
         mobile: raw.p1_mobile || "",
         pan: raw.p1_pan || "",
-        curr_addr: raw.p1_curr_addr || "",
+        curr_addr: raw.p1_curr_addr || raw.p6_pres_addr || "",
         curr_city: raw.p1_curr_city || "",
         curr_state: raw.p1_curr_state || "",
         curr_pin: raw.p1_curr_pin || "",
-        perm_addr: raw.p1_perm_addr || "",
+        perm_addr: raw.p1_perm_addr || raw.p6_perm_addr || "",
         perm_city: raw.p1_perm_city || "",
         perm_state: raw.p1_perm_state || "",
         perm_pin: raw.p1_perm_pin || "",
         doj: raw.p5_doj || raw.p6_doj || raw.p8_doj || "",
-        sign_date: raw.p4_date || raw.p5_date_top || raw.p5_doj || "",
+        sign_date: raw.p4_date || raw.p5_date_top || raw.p9_sub_date || raw.p11_date || raw.p17_date || raw.p18_date || raw.p5_doj || "",
         bank_ac: raw.p5_bank_ac || "",
         ifsc: raw.p5_ifsc || "",
         bank_name: raw.p5_bank_name || "",
         designation: raw.p9_emp_desig || "",
         father_dob: raw.p2_fam1_dob || "",
-        father_age: this.pageCount >= 2 ? this.textInRect(2, [282, 102, 315, 124]) : "",
+        father_age: p2 ? readScaled(p2, [282, 102, 315, 124]) : "",
       };
 
-      if (!master.sign_date && this.pageCount >= 4) {
-        const mEsign = (this.fullTextByPage[4] || "").match(/(\d{2}\/\d{2}\/\d{4})@/);
+      if (!master.sign_date && p4) {
+        const mEsign = (this.fullTextByPage[p4] || "").match(/(\d{2}\/\d{2}\/\d{4})@/);
         if (mEsign) master.sign_date = mEsign[1].replace(/\//g, "-");
       }
 
@@ -1213,6 +1411,15 @@
     return { mimeType: m[1].toLowerCase(), bytes };
   }
 
+  function getPageBox(page) {
+    const box = typeof page.getCropBox === "function" ? page.getCropBox() : page.getMediaBox();
+    return {
+      ox: box.x || 0,
+      oy: box.y || 0,
+      pageH: box.height || page.getSize().height,
+    };
+  }
+
   async function applyEditsToPdfDoc(
     pdfDoc,
     fieldEdits,
@@ -1232,14 +1439,14 @@
       const pageNum = parseInt(wo.page, 10);
       if (pageNum < 1 || pageNum > pages.length) continue;
       const page = pages[pageNum - 1];
-      const { height: pageH } = page.getSize();
+      const { ox, oy, pageH } = getPageBox(page);
       const x0 = Number(wo.x0 || 0);
       const y0 = Number(wo.y0 || 0);
       const x1 = Number(wo.x1 || 0);
       const y1 = Number(wo.y1 || 0);
       page.drawRectangle({
-        x: Math.min(x0, x1),
-        y: pageH - Math.max(y0, y1),
+        x: ox + Math.min(x0, x1),
+        y: oy + pageH - Math.max(y0, y1),
         width: Math.max(4, Math.abs(x1 - x0)),
         height: Math.max(4, Math.abs(y1 - y0)),
         color: white,
@@ -1251,7 +1458,7 @@
       const val = sanitizeWinAnsi((edit.value || "").trim());
       if (pageNum < 1 || pageNum > pages.length) continue;
       const page = pages[pageNum - 1];
-      const { height: pageH } = page.getSize();
+      const { ox, oy, pageH } = getPageBox(page);
       const rect = edit.rect;
       const pt = edit.insert_point;
       const fontSize = Number(edit.font_size || 8.0);
@@ -1259,8 +1466,8 @@
       if ((edit.replace_existing || edit.erase) && rect && rect.length === 4) {
         const [x0, y0, x1, y1] = rect;
         page.drawRectangle({
-          x: x0,
-          y: pageH - y1,
+          x: ox + x0,
+          y: oy + pageH - y1,
           width: Math.max(4, x1 - x0),
           height: Math.max(4, y1 - y0),
           color: white,
@@ -1277,8 +1484,8 @@
           const lines = wrapLines(val, font, wrapSize, Math.max(40, x1 - x0 - 4));
           lines.forEach((ln, idx) => {
             page.drawText(ln, {
-              x: x0 + 2,
-              y: pageH - (y0 + wrapSize + 2 + idx * (wrapSize * 1.2)),
+              x: ox + x0 + 2,
+              y: oy + pageH - (y0 + wrapSize + 2 + idx * (wrapSize * 1.2)),
               size: wrapSize,
               font,
               color: inkColor,
@@ -1290,8 +1497,8 @@
           const lines = wrapLines(val, font, wrapSize, boxW);
           lines.forEach((ln, idx) => {
             page.drawText(ln, {
-              x: Number(pt[0]),
-              y: pageH - (Number(pt[1]) + idx * (wrapSize * 1.2)),
+              x: ox + Number(pt[0]),
+              y: oy + pageH - (Number(pt[1]) + idx * (wrapSize * 1.2)),
               size: wrapSize,
               font,
               color: inkColor,
@@ -1299,8 +1506,8 @@
           });
         } else {
           page.drawText(val, {
-            x: Number(pt[0]),
-            y: pageH - Number(pt[1]),
+            x: ox + Number(pt[0]),
+            y: oy + pageH - Number(pt[1]),
             size: fontSize,
             font,
             color: inkColor,
@@ -1314,7 +1521,7 @@
       const rawText = sanitizeWinAnsi((ann.text || "").trim());
       if (!rawText || pageNum < 1 || pageNum > pages.length) continue;
       const page = pages[pageNum - 1];
-      const { height: pageH } = page.getSize();
+      const { ox, oy, pageH } = getPageBox(page);
       const x = Number(ann.x || 50);
       const y = Number(ann.y || 50);
       const fontSize = Number(ann.fontSize || 8.0);
@@ -1326,8 +1533,8 @@
         const w = Math.max(60, maxChars * fontSize * 0.55);
         const h = lines.length * lineH + 4;
         page.drawRectangle({
-          x: x - 2,
-          y: pageH - (y - fontSize + h),
+          x: ox + x - 2,
+          y: oy + pageH - (y - fontSize + h),
           width: w,
           height: h,
           color: white,
@@ -1336,8 +1543,8 @@
 
       lines.forEach((ln, idx) => {
         page.drawText(ln, {
-          x,
-          y: pageH - (y + idx * lineH),
+          x: ox + x,
+          y: oy + pageH - (y + idx * lineH),
           size: fontSize,
           font,
           color: inkColor,
@@ -1351,7 +1558,7 @@
       const decoded = dataUrlToBytesAndMime(stamp.dataUrl);
       if (!decoded) continue;
       const page = pages[pageNum - 1];
-      const { height: pageH } = page.getSize();
+      const { ox, oy, pageH } = getPageBox(page);
       const x = Number(stamp.x || 50);
       const y = Number(stamp.y || 50);
       const w = Math.max(12, Number(stamp.width || 90));
@@ -1359,8 +1566,8 @@
 
       if (stamp.maskBackground !== false) {
         page.drawRectangle({
-          x,
-          y: pageH - y - h,
+          x: ox + x,
+          y: oy + pageH - y - h,
           width: w,
           height: h,
           color: white,
@@ -1371,8 +1578,8 @@
         ? await pdfDoc.embedPng(decoded.bytes)
         : await pdfDoc.embedJpg(decoded.bytes);
       page.drawImage(embedded, {
-        x,
-        y: pageH - y - h,
+        x: ox + x,
+        y: oy + pageH - y - h,
         width: w,
         height: h,
       });
