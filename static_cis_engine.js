@@ -1631,6 +1631,170 @@
     return best;
   }
 
+  function bakeSignatureWidgetsInPdfDoc(pdfDoc) {
+    const {
+      PDFName,
+      PDFDict,
+      PDFArray,
+      PDFRef,
+      pushGraphicsState,
+      popGraphicsState,
+      concatTransformationMatrix,
+      drawObject,
+    } = global.PDFLib;
+
+    let bakedCount = 0;
+    const pages = pdfDoc.getPages();
+
+    for (const page of pages) {
+      const annots = page.node.lookupMaybe(PDFName.of("Annots"), PDFArray);
+      if (!annots) continue;
+
+      const keptRefs = [];
+      let pageHasSig = false;
+
+      for (const annotRef of annots.asArray()) {
+        const annot = pdfDoc.context.lookupMaybe(annotRef, PDFDict);
+        if (!annot) {
+          keptRefs.push(annotRef);
+          continue;
+        }
+        const subtype = annot.get(PDFName.of("Subtype"));
+        let ft = annot.get(PDFName.of("FT"));
+        if (!ft) {
+          const parent = annot.lookupMaybe(PDFName.of("Parent"), PDFDict);
+          if (parent) ft = parent.get(PDFName.of("FT"));
+        }
+
+        if (subtype !== PDFName.of("Widget") || ft !== PDFName.of("Sig")) {
+          keptRefs.push(annotRef);
+          continue;
+        }
+
+        pageHasSig = true;
+        const rectArr = annot.lookupMaybe(PDFName.of("Rect"), PDFArray);
+        if (!rectArr || rectArr.size() < 4) continue;
+        const nums = [0, 1, 2, 3].map((idx) => {
+          const n = rectArr.get(idx);
+          return n && typeof n.asNumber === "function" ? n.asNumber() : 0;
+        });
+        const x0 = Math.min(nums[0], nums[2]);
+        const y0 = Math.min(nums[1], nums[3]);
+        const w = Math.abs(nums[2] - nums[0]);
+        const h = Math.abs(nums[3] - nums[1]);
+        if (w < 1 || h < 1) continue;
+
+        const ap = annot.lookupMaybe(PDFName.of("AP"), PDFDict);
+        if (!ap) continue;
+        let nRaw = ap.get(PDFName.of("N"));
+        let nObj = nRaw ? pdfDoc.context.lookup(nRaw) : null;
+        if (nObj instanceof PDFDict && typeof nObj.getContents !== "function") {
+          const entries = nObj.entries();
+          if (entries.length > 0) {
+            nRaw = entries[0][1];
+            nObj = pdfDoc.context.lookup(nRaw);
+          }
+        }
+        if (!nObj || typeof nObj.getContents !== "function" || !nObj.dict) continue;
+
+        nObj.dict.set(PDFName.of("Type"), PDFName.of("XObject"));
+        nObj.dict.set(PDFName.of("Subtype"), PDFName.of("Form"));
+        const nRef = nRaw instanceof PDFRef ? nRaw : pdfDoc.context.register(nObj);
+
+        const bboxArr = nObj.dict.lookupMaybe(PDFName.of("BBox"), PDFArray);
+        const bx = bboxArr && bboxArr.size() >= 4
+          ? [0, 1, 2, 3].map((i) => {
+              const v = bboxArr.get(i);
+              return v && typeof v.asNumber === "function" ? v.asNumber() : 0;
+            })
+          : [0, 0, w, h];
+
+        const matArr = nObj.dict.lookupMaybe(PDFName.of("Matrix"), PDFArray);
+        const m = matArr && matArr.size() >= 6
+          ? [0, 1, 2, 3, 4, 5].map((i) => {
+              const v = matArr.get(i);
+              return v && typeof v.asNumber === "function" ? v.asNumber() : (i === 0 || i === 3 ? 1 : 0);
+            })
+          : [1, 0, 0, 1, 0, 0];
+
+        const corners = [
+          [bx[0], bx[1]],
+          [bx[2], bx[1]],
+          [bx[0], bx[3]],
+          [bx[2], bx[3]],
+        ].map(([cx, cy]) => [m[0] * cx + m[2] * cy + m[4], m[1] * cx + m[3] * cy + m[5]]);
+        const minX = Math.min(...corners.map((c) => c[0]));
+        const maxX = Math.max(...corners.map((c) => c[0]));
+        const minY = Math.min(...corners.map((c) => c[1]));
+        const maxY = Math.max(...corners.map((c) => c[1]));
+        const tbw = maxX - minX || w || 1;
+        const tbh = maxY - minY || h || 1;
+
+        const sx = w / tbw;
+        const sy = h / tbh;
+        const tx = x0 - minX * sx;
+        const ty = y0 - minY * sy;
+
+        // Isolate existing page graphics state before appending baked stamp
+        if (!page.__wrappedForSigBake) {
+          const contents = page.node.get(PDFName.of("Contents"));
+          if (contents) {
+            const qRef = pdfDoc.context.register(pdfDoc.context.flateStream("q\n"));
+            const endQRef = pdfDoc.context.register(pdfDoc.context.flateStream("\nQ\n"));
+            const arr = contents instanceof PDFArray ? contents.asArray() : [contents];
+            page.node.set(PDFName.of("Contents"), pdfDoc.context.obj([qRef, ...arr, endQRef]));
+          }
+          page.__wrappedForSigBake = true;
+        }
+
+        let res = page.node.lookupMaybe(PDFName.of("Resources"), PDFDict);
+        if (!res) {
+          res = pdfDoc.context.obj({});
+          page.node.set(PDFName.of("Resources"), res);
+        }
+        let xobjs = res.lookupMaybe(PDFName.of("XObject"), PDFDict);
+        if (!xobjs) {
+          xobjs = pdfDoc.context.obj({});
+          res.set(PDFName.of("XObject"), xobjs);
+        }
+        const xobjName = PDFName.of(`__SigBake_${bakedCount}`);
+        xobjs.set(xobjName, nRef);
+
+        page.pushOperators(
+          pushGraphicsState(),
+          concatTransformationMatrix(sx, 0, 0, sy, tx, ty),
+          drawObject(xobjName),
+          popGraphicsState()
+        );
+        bakedCount++;
+      }
+
+      if (pageHasSig) {
+        if (keptRefs.length > 0) {
+          page.node.set(PDFName.of("Annots"), pdfDoc.context.obj(keptRefs));
+        } else {
+          page.node.delete(PDFName.of("Annots"));
+        }
+      }
+    }
+
+    if (bakedCount > 0) {
+      const acroForm = pdfDoc.catalog.lookupMaybe(PDFName.of("AcroForm"), PDFDict);
+      if (acroForm) {
+        const fields = acroForm.lookupMaybe(PDFName.of("Fields"), PDFArray);
+        if (fields) {
+          const keptFields = fields.asArray().filter((fRef) => {
+            const fDict = pdfDoc.context.lookupMaybe(fRef, PDFDict);
+            return !fDict || fDict.get(PDFName.of("FT")) !== PDFName.of("Sig");
+          });
+          acroForm.set(PDFName.of("Fields"), pdfDoc.context.obj(keptFields));
+        }
+        acroForm.delete(PDFName.of("SigFlags"));
+      }
+    }
+    return bakedCount;
+  }
+
   async function _assembleUpdatedPdfBytes(
     originalBytes,
     fieldEdits,
@@ -1644,6 +1808,11 @@
   ) {
     const { PDFDocument, degrees } = global.PDFLib;
     const pdfDoc = await PDFDocument.load(originalBytes, { ignoreEncryption: true });
+    try {
+      bakeSignatureWidgetsInPdfDoc(pdfDoc);
+    } catch (_) {
+      // Non-fatal if signature dictionary is malformed
+    }
     await applyEditsToPdfDoc(pdfDoc, fieldEdits, manualAnnotations, whiteouts, textStyle, imageStamps);
 
     if (!pagePlan || !pagePlan.length) {
@@ -1658,7 +1827,11 @@
         if (!loadedExtras[item.sourceId]) {
           const extra = extraDocsMap && extraDocsMap[item.sourceId];
           if (!extra || !extra.pdfBytes) continue;
-          loadedExtras[item.sourceId] = await PDFDocument.load(extra.pdfBytes, { ignoreEncryption: true });
+          const edoc = await PDFDocument.load(extra.pdfBytes, { ignoreEncryption: true });
+          try {
+            bakeSignatureWidgetsInPdfDoc(edoc);
+          } catch (_) {}
+          loadedExtras[item.sourceId] = edoc;
         }
         srcDoc = loadedExtras[item.sourceId];
       }
@@ -1831,11 +2004,16 @@
     ];
 
     const validExtras = (extraDocsList || []).filter((d) => d && d.pdfBytes);
+    const unsignedExtras = validExtras.filter((d) => !d.hasSignature && !detectDigitalSignatures(d.pdfBytes).hasSignature);
+    const signedExtrasBytes = validExtras
+      .filter((d) => !unsignedExtras.includes(d))
+      .reduce((acc, d) => acc + d.pdfBytes.length, 0);
+
     let perExtraBudgetMb = null;
-    if (targetMb && targetMb > 0 && validExtras.length) {
+    if (targetMb && targetMb > 0 && unsignedExtras.length) {
       const targetBytes = Math.floor(targetMb * 1024 * 1024 * 0.94);
-      const remainingBytes = Math.max(350000, targetBytes - originalUntouchedBytes.length - 45000);
-      perExtraBudgetMb = Math.max(0.25, remainingBytes / validExtras.length / (1024 * 1024));
+      const remainingBytes = Math.max(350000, targetBytes - originalUntouchedBytes.length - signedExtrasBytes - 45000);
+      perExtraBudgetMb = Math.max(0.25, remainingBytes / unsignedExtras.length / (1024 * 1024));
     }
 
     const usedNames = new Set([origAttachName.toLowerCase()]);
@@ -1846,16 +2024,24 @@
         attachName = attachName.replace(/\.pdf$/i, `_${i + 2}.pdf`);
       }
       usedNames.add(attachName.toLowerCase());
+      const isSignedExtra = Boolean(docItem.hasSignature || detectDigitalSignatures(docItem.pdfBytes).hasSignature);
       let attachBytes = docItem.pdfBytes;
-      if (perExtraBudgetMb !== null) {
+      if (!isSignedExtra && perExtraBudgetMb !== null) {
         if (onProgress) onProgress(`Compressing "${docItem.name}" for Portfolio...`);
         attachBytes = await compressPdfBytesClient(attachBytes, perExtraBudgetMb, onProgress);
       }
       await portfolioDoc.attach(attachBytes, attachName, {
         mimeType: "application/pdf",
-        description: `Supporting Document: ${sanitizeWinAnsi(docItem.name || attachName)}`,
+        description: isSignedExtra
+          ? `Signed Document (Untouched - eSign Preserved): ${sanitizeWinAnsi(docItem.name || attachName)}`
+          : `Supporting Document: ${sanitizeWinAnsi(docItem.name || attachName)}`,
       });
-      entries.push({ fileName: attachName, role: `Attached Document (${docItem.pageCount || 1} page(s))` });
+      entries.push({
+        fileName: attachName,
+        role: isSignedExtra
+          ? `Signed PDF (${docItem.pageCount || 1}p, eSign Preserved)`
+          : `Attached Document (${docItem.pageCount || 1} page(s))`,
+      });
     }
 
     let rowY = 606;
