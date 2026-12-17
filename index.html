@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261217fix10"></script>
+  <script src="static_cis_engine.js?v=20261217fix13"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -962,7 +962,7 @@
         <button type="button" class="mini-btn" onclick="selectAllPlanPages(true)">Select All</button>
         <button type="button" class="mini-btn" onclick="selectAllPlanPages(false)">Clear</button>
         <button type="button" class="mini-btn danger" onclick="deleteSelectedPlanPages()">Delete Selected</button>
-        <span style="font-size:11.5px; color:var(--muted);">Tick pages to remove → Delete Selected → Download Remaining Pages (Original)</span>
+        <span style="font-size:11.5px; color:var(--muted);">Edited+Signed pages alag, baki untouched pages original alag download karo — ek click mein</span>
         <button type="button" class="mini-btn" onclick="restoreOriginalPages()">Restore Original Pages</button>
         <button type="button" class="mini-btn danger" onclick="clearExtraDocs()">Clear Added Docs</button>
       </div>
@@ -989,6 +989,8 @@
         <button type="button" onclick="applyPagePlanToWorkspace()">Apply to Editor</button>
         <button type="button" onclick="copyEmployeeLink()" title="Copy a direct GitHub Pages Fill & Sign link to share with the employee (includes any ticked pages)">Copy Employee Link</button>
         <button type="button" id="modal-selected-btn" onclick="downloadSelectedPagesOnly()" title="Exports ONLY the checked pages (with your corrections/photos) so the employee can eSign just those pending sheets online">Download Selected Pages (<span id="selected-pages-count">0</span>)</button>
+        <button type="button" id="modal-edited-btn" class="primary" onclick="downloadEditedSignedPages()" title="Only pages you edited/auto-filled/signed, with all edits and signatures">✍ Download Edited + Signed Pages</button>
+        <button type="button" id="modal-untouched-btn" class="success" onclick="downloadUntouchedOriginalPages()" title="Only pages you did not touch, exactly as originally uploaded">Download Untouched Pages (Original)</button>
         <button type="button" id="modal-original-btn" class="success" onclick="downloadRemainingOriginalPages()" title="Downloads the pages still remaining in the organizer exactly as uploaded: no field edits, no notes, no compression. Deleted pages are removed.">Download Remaining Pages (Original) (<span id="remaining-pages-count">0</span>)</button>
         <button type="button" id="modal-merge-btn" class="primary" onclick="downloadMergedFromModal()" title="Creates one flat PDF with your added/deleted/reordered pages (requires re-eSign if original was eSigned)">Download Merged PDF (For Re-eSign)</button>
         <button type="button" id="modal-portfolio-btn" class="success" onclick="downloadESignPortfolio()" title="Bundles the untouched original signed CIS PDF + extra docs into one Adobe PDF Portfolio so original eSign stays VALID">Download eSign-Safe Portfolio (.pdf)</button>
@@ -2525,14 +2527,20 @@
       for (let x = 0; x < w; x++) {
         const i = (y * w + x) * 4;
         const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
-        const isWhite = r > 215 && g > 215 && b > 215;
-        if (a > 20 && (!transparentBg || !isWhite)) {
+        // Paper removal: light, low-colour pixels are paper/shadow -> transparent.
+        // Mid tones fade out smoothly so no white box or halo remains.
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const sat = Math.max(r, g, b) - Math.min(r, g, b);
+        const isPaper = lum > 165 && sat < 70;
+        if (transparentBg) {
+          if (lum >= 205 && sat < 80) d[i + 3] = 0;
+          else if (isPaper) d[i + 3] = Math.min(a, Math.round(255 * (205 - lum) / 40));
+        }
+        if (d[i + 3] > 40 && (!transparentBg || !isPaper)) {
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
           if (y > maxY) maxY = y;
-        } else if (transparentBg && isWhite) {
-          d[i + 3] = 0;
         }
       }
     }
@@ -2593,7 +2601,7 @@
     work.width = sigCanvas.width;
     work.height = sigCanvas.height;
     work.getContext("2d").drawImage(sigCanvas, 0, 0);
-    const transparentBg = document.getElementById("sig-transparent-bg").checked;
+    const transparentBg = true; // signature background is always removed
     const trimmed = trimCanvasAndExportPng(work, transparentBg);
     if (!trimmed) {
       alert("Signature pad is empty.");
@@ -2620,7 +2628,7 @@
       work.width = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
       work.height = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
       work.getContext("2d").drawImage(img, 0, 0, work.width, work.height);
-      const transparentBg = document.getElementById("sig-transparent-bg").checked;
+      const transparentBg = true; // signature background is always removed
       const trimmed = trimCanvasAndExportPng(work, transparentBg);
       if (!trimmed) {
         alert("Could not detect signature strokes in this image.");
@@ -3078,6 +3086,41 @@
         btn.innerHTML = `Download Selected Pages (<span id="selected-pages-count">${selectedPlan.length}</span>)`;
       }
     }
+  }
+
+  function splitPagePlans() {
+    const edited = getEditedOriginalPagesSet();
+    const editedPlan = state.pagePlan.filter(item => item.sourceId === "original" && edited.has(item.sourcePageIndex + 1));
+    const untouchedPlan = state.pagePlan.filter(item => !(item.sourceId === "original" && edited.has(item.sourcePageIndex + 1)));
+    return { editedPlan, untouchedPlan };
+  }
+
+  async function downloadEditedSignedPages() {
+    if (!state.pdfBytes || !state.pagePlan.length) return;
+    const { editedPlan } = splitPagePlans();
+    if (!editedPlan.length) { alert("Abhi koi page edit/sign nahi hua. Pehle Auto-Fill karke sign karo."); return; }
+    const summaryEl = document.getElementById("pages-plan-summary");
+    try {
+      const outBytes = await StaticCISEngine.exportUpdatedPdfClient(state.pdfBytes, buildFieldEditsPayload(), state.manualAnnotations, state.whiteouts, state.textStyle, editedPlan, state.extraDocs, state.imageStamps, getCompressTargetMb(), (msg) => { if (summaryEl) summaryEl.textContent = msg; }, getAllowRasterize());
+      triggerBlobDownload(outBytes, "Edited_Signed_Pages_" + state.filename);
+      if (summaryEl) summaryEl.textContent = `Downloaded ${editedPlan.length} edited+signed page(s): ${formatMb(outBytes.length)}`;
+    } catch (err) { alert("Failed to export edited pages: " + err.message); }
+  }
+
+  async function downloadUntouchedOriginalPages() {
+    if (!state.pdfBytes || !state.pagePlan.length) return;
+    const { untouchedPlan } = splitPagePlans();
+    if (!untouchedPlan.length) { alert("Saare pages edit ho chuke hain, untouched page koi nahi bacha."); return; }
+    if (state.signatureInfo && state.signatureInfo.hasSignature) {
+      const ok = confirm("This PDF appears to be digitally signed/eSigned. Separating pages will invalidate the digital signature, even though untouched pages stay original. Continue?");
+      if (!ok) return;
+    }
+    const summaryEl = document.getElementById("pages-plan-summary");
+    try {
+      const outBytes = await StaticCISEngine.exportUpdatedPdfClient(state.pdfBytes, [], [], [], state.textStyle, untouchedPlan, state.extraDocs, [], 0, null, false);
+      triggerBlobDownload(outBytes, "Untouched_Original_Pages_" + state.filename);
+      if (summaryEl) summaryEl.textContent = `Downloaded ${untouchedPlan.length} untouched original page(s): ${formatMb(outBytes.length)} (no edits, no compression)`;
+    } catch (err) { alert("Failed to export untouched pages: " + err.message); }
   }
 
   async function downloadRemainingOriginalPages() {
