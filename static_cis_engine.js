@@ -430,11 +430,14 @@
       const addField = (id, page, section, label, category, val, rect, pt, fontSize = 8.0) => {
         let cleanVal = norm(val);
         if ([":-", ":", "-", "................", "……………………"].includes(cleanVal)) cleanVal = "";
+        if (/^[_.\-…\s]+$/.test(cleanVal)) cleanVal = "";
         raw[id] = cleanVal;
         const status = category === "employer" && !cleanVal ? "employer" : cleanVal ? "filled" : "missing";
+        const tplMatch = /^p(\d+)_/.exec(id);
         const f = {
           id,
           page,
+          template_page: tplMatch ? Number(tplMatch[1]) : page,
           section,
           label,
           category,
@@ -639,12 +642,13 @@
           f3AgeFr.replace_existing = true;
         }
 
-        const e1School = readScaled(p2, [45, 320, 145, 365]);
-        const e1Univ = readScaled(p2, [145, 320, 238, 365]);
-        const e1Deg = readScaled(p2, [238, 320, 310, 365]);
-        addField("p2_edu1_school", p2, "Education", "Education Row 1 School/College", "mandatory", e1School, this.scaleRect(p2, [45, 322, 145, 362]), this.scalePt(p2, [48, 342]));
-        addField("p2_edu1_univ", p2, "Education", "Education Row 1 University Name", "mandatory", e1Univ, this.scaleRect(p2, [145, 322, 238, 362]), this.scalePt(p2, [148, 342]));
-        const e1DegFr = addField("p2_edu1_deg", p2, "Education", "Education Row 1 Degree & Full/Part Time", "mandatory", e1Deg, this.scaleRect(p2, [238, 322, 310, 362]), this.scalePt(p2, [240, 342]));
+        const e1School = readScaled(p2, [45, 330, 145, 365]);
+        const e1Univ = readScaled(p2, [145, 330, 238, 365]);
+        let e1Deg = readScaled(p2, [238, 330, 310, 365]);
+        if (/^(FULL|PART)\s+TIME$/i.test(e1Deg)) e1Deg = "";
+        addField("p2_edu1_school", p2, "Education", "Education Row 1 School/College", "mandatory", e1School, this.scaleRect(p2, [45, 332, 145, 362]), this.scalePt(p2, [48, 348]));
+        addField("p2_edu1_univ", p2, "Education", "Education Row 1 University Name", "mandatory", e1Univ, this.scaleRect(p2, [145, 332, 238, 362]), this.scalePt(p2, [148, 348]));
+        const e1DegFr = addField("p2_edu1_deg", p2, "Education", "Education Row 1 Degree & Full/Part Time", "mandatory", e1Deg, this.scaleRect(p2, [238, 332, 310, 362]), this.scalePt(p2, [240, 348]));
         if (e1Deg && !e1Deg.toUpperCase().includes("FULL") && !e1Deg.toUpperCase().includes("PART")) {
           e1DegFr.status = "error";
           e1DegFr.issue_message = "Full Time / Part Time not specified";
@@ -654,7 +658,8 @@
 
         const e2School = readScaled(p2, [45, 365, 145, 405]);
         const e2Univ = readScaled(p2, [145, 365, 238, 405]);
-        const e2Deg = readScaled(p2, [238, 365, 310, 405]);
+        let e2Deg = readScaled(p2, [238, 365, 310, 405]);
+        if (/^(FULL|PART)\s+TIME$/i.test(e2Deg)) e2Deg = "";
         const e2From = readScaled(p2, [310, 365, 355, 405]);
         const e2To = readScaled(p2, [355, 365, 398, 405]);
 
@@ -689,6 +694,7 @@
           fields.push({
             id: "p2_edu3_stray",
             page: p2,
+            template_page: 2,
             section: "Education",
             label: "Education Row 3 Stray Entry",
             category: "mandatory",
@@ -809,9 +815,14 @@
         o.val = o.val.replace(/[.…]+/g, "").replace(/\bDate\b/gi, "").trim();
         addField("p5_date_top", p5, "Bank & Joining Declaration", "Declaration Date", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(p5, ["confirm that I"], { width: 180, height: 16, fallback: [125, 168, 305, 184] });
-        o.val = o.val.replace(/\(name\)|_/gi, "").replace(/^I\s+/i, "").trim();
-        addField("p5_name", p5, "Bank & Joining Declaration", "Candidate Name", "mandatory", o.val, o.rect, o.pt);
+        const p5NameRect = this.scaleRect(p5, [138, 168, 336, 184]);
+        const p5NameVal = this.textInRect(p5, p5NameRect)
+          .replace(/will join my duties.*$/i, "")
+          .replace(/\(name\)/gi, "")
+          .replace(/_/g, "")
+          .replace(/^I\b\s*/i, "")
+          .trim();
+        addField("p5_name", p5, "Bank & Joining Declaration", "Candidate Name", "mandatory", p5NameVal, p5NameRect, this.scalePt(p5, [142, 180]));
 
         o = this.rightOf(p5, ["with effect from."], { width: 90, height: 16, fallback: [175, 184, 265, 200] });
         o.val = o.val.replace(/\(Date\)\.?|_/gi, "").trim();
@@ -819,14 +830,17 @@
 
         o = this.rightOf(p5, ["Account Number:"], { width: 150, height: 16, fallback: [115, 224, 265, 240] });
         o.val = o.val.replace(/_/g, "").replace(/^-+/, "").trim();
+        o.pt = [o.pt[0], o.pt[1] - 6];
         addField("p5_bank_ac", p5, "Bank & Joining Declaration", "Bank Account Number", "mandatory", o.val, o.rect, o.pt);
 
         o = this.rightOf(p5, ["IFSC Code:"], { width: 130, height: 16, fallback: [325, 224, 455, 240] });
         o.val = o.val.replace(/_/g, "").replace(/^-+/, "").trim();
+        o.pt = [o.pt[0], o.pt[1] - 6];
         addField("p5_ifsc", p5, "Bank & Joining Declaration", "IFSC Code", "mandatory", o.val, o.rect, o.pt);
 
         o = this.rightOf(p5, ["Bank:"], { width: 150, height: 16, yMin: 240, yMax: 275, fallback: [75, 248, 225, 264] });
         o.val = o.val.replace(/_/g, "").trim();
+        o.pt = [o.pt[0], o.pt[1] - 6];
         addField("p5_bank_name", p5, "Bank & Joining Declaration", "Bank Name", "mandatory", o.val, o.rect, o.pt);
 
         o = this.rightOf(p5, ["CUG Mobile No. (Issued by Ardom):"], { width: 180, height: 15, fallback: [220, 400, 420, 415] });
@@ -857,26 +871,26 @@
       const p6 = pg(6);
       if (p6) {
         const p6Shift = this.getPageAnchorShift(p6, [
-          [["2. Name", "Name in block letters"], 44, 132],
-          [["Branch Office"], 86, 306],
-          [["9. Employer", "Employer's Code"], 355, 120],
+          [["Name in block letters"], 49, 158],
+          [["Branch Office"], 49, 331],
+          [["Employer's Code No."], 326, 140],
         ]);
-        addScaledField("p6_name", p6, "ESIC Form-1", "Insured Person Name (Field 2)", "mandatory", [130, 142, 315, 165], [132, 146, 312, 163], [135, 159], 8.0, p6Shift);
-        addScaledField("p6_father", p6, "ESIC Form-1", "Father's/Husband's Name (Field 3)", "mandatory", [130, 165, 315, 188], [132, 168, 312, 185], [135, 181], 8.0, p6Shift);
-        addScaledField("p6_dob", p6, "ESIC Form-1", "Date of Birth (Field 4)", "mandatory", [45, 210, 130, 228], [47, 211, 128, 226], [49, 223], 8.0, p6Shift);
-        addScaledField("p6_pres_addr", p6, "ESIC Form-1", "Present Address (Field 7)", "mandatory", [43, 268, 190, 286], [43, 268, 190, 286], [45, 282], 8.0, p6Shift);
-        addScaledField("p6_perm_addr", p6, "ESIC Form-1", "Permanent Address (Field 8)", "mandatory", [192, 268, 336, 286], [192, 268, 336, 286], [194, 282], 8.0, p6Shift);
+        addScaledField("p6_name", p6, "ESIC Form-1", "Insured Person Name (Field 2)", "mandatory", [132, 150, 315, 167], [132, 150, 315, 167], [135, 163], 8.0, p6Shift);
+        addScaledField("p6_father", p6, "ESIC Form-1", "Father's/Husband's Name (Field 3)", "mandatory", [132, 168, 315, 185], [132, 168, 315, 185], [135, 181], 8.0, p6Shift);
+        addScaledField("p6_dob", p6, "ESIC Form-1", "Date of Birth (Field 4)", "mandatory", [138, 202, 216, 221], [138, 202, 216, 221], [142, 217], 8.0, p6Shift);
+        addScaledField("p6_pres_addr", p6, "ESIC Form-1", "Present Address (Field 7)", "mandatory", [45, 261, 188, 283], [45, 261, 188, 283], [48, 276], 8.0, p6Shift);
+        addScaledField("p6_perm_addr", p6, "ESIC Form-1", "Permanent Address (Field 8)", "mandatory", [194, 261, 316, 283], [194, 261, 316, 283], [197, 276], 8.0, p6Shift);
 
-        const ipEmail = readScaled(p6, [108, 303, 190, 321], p6Shift);
-        const ipFr = addField("p6_ip_email", p6, "ESIC Form-1", "Insured Person Phone/Email (Sec A)", "mandatory", ipEmail, this.scaleRect(p6, [108, 303, 190, 321], p6Shift), this.scalePt(p6, [110, 317], p6Shift), 7.0);
-        const valBEmail = readScaled(p6, [405, 318, 560, 340], p6Shift);
+        const ipEmail = readScaled(p6, [122, 304, 190, 321], p6Shift);
+        const ipFr = addField("p6_ip_email", p6, "ESIC Form-1", "Insured Person Phone/Email (Sec A)", "mandatory", ipEmail, this.scaleRect(p6, [122, 304, 190, 321], p6Shift), this.scalePt(p6, [124, 317], p6Shift), 7.0);
+        const valBEmail = readScaled(p6, [420, 318, 560, 340], p6Shift);
         if (valBEmail.includes("@") && !ipEmail) {
           ipFr.status = "error";
           ipFr.issue_message = `Email '${valBEmail}' was mistakenly placed in Employer Sec B (12c) instead of Sec A`;
           ipFr.suggested_value = valBEmail;
         }
         if (valBEmail) {
-          const bEmailFr = addField("p6_secb_email", p6, "ESIC Form-1", "Sec B (12c) Employer Email", "employer", valBEmail, this.scaleRect(p6, [405, 320, 560, 338], p6Shift), this.scalePt(p6, [407, 334], p6Shift), 7.0);
+          const bEmailFr = addField("p6_secb_email", p6, "ESIC Form-1", "Sec B (12c) Employer Email", "employer", valBEmail, this.scaleRect(p6, [420, 320, 560, 338], p6Shift), this.scalePt(p6, [422, 334], p6Shift), 7.0);
           if (valBEmail.includes("@") && raw.p1_email && valBEmail.toUpperCase() === raw.p1_email.toUpperCase()) {
             bEmailFr.status = "error";
             bEmailFr.issue_message = "Candidate email placed in Employer Sec B — click Erase to remove";
@@ -884,15 +898,15 @@
           }
         }
 
-        addScaledField("p6_doj", p6, "ESIC Form-1", "Date of Appointment (Field 10)", "mandatory", [380, 156, 540, 175], [382, 158, 520, 173], [384, 170], 8.0, p6Shift);
-        addScaledField("p6_nom_name", p6, "ESIC Form-1", "ESIC Nominee Name (Sec c)", "mandatory", [45, 378, 190, 400], [47, 380, 190, 399], [49, 395], 8.0, p6Shift);
-        addScaledField("p6_nom_rel", p6, "ESIC Form-1", "ESIC Nominee Relationship (Sec c)", "mandatory", [191, 378, 320, 400], [193, 380, 320, 399], [195, 395], 8.0, p6Shift);
-        addScaledField("p6_nom_addr", p6, "ESIC Form-1", "ESIC Nominee Address (Sec c)", "mandatory", [340, 378, 550, 400], [342, 380, 548, 399], [344, 395], 8.0, p6Shift);
+        addScaledField("p6_doj", p6, "ESIC Form-1", "Date of Appointment (Field 10)", "mandatory", [430, 158, 560, 177], [430, 158, 560, 177], [433, 172], 8.0, p6Shift);
+        addScaledField("p6_nom_name", p6, "ESIC Form-1", "ESIC Nominee Name (Sec c)", "mandatory", [45, 377, 190, 399], [45, 377, 190, 399], [49, 392], 8.0, p6Shift);
+        addScaledField("p6_nom_rel", p6, "ESIC Form-1", "ESIC Nominee Relationship (Sec c)", "mandatory", [191, 377, 320, 399], [191, 377, 320, 399], [195, 392], 8.0, p6Shift);
+        addScaledField("p6_nom_addr", p6, "ESIC Form-1", "ESIC Nominee Address (Sec c)", "mandatory", [340, 377, 550, 399], [340, 377, 550, 399], [344, 392], 8.0, p6Shift);
 
         addScaledField("p6_tic_name", p6, "ESIC Temp ID Card", "Temp ID Card Name", "mandatory", [170, 610, 340, 628], [172, 611, 338, 627], [174, 624], 8.0, p6Shift);
-        addScaledField("p6_emp_code", p6, "ESIC Form-1", "Employer's Code No. (Field 9)", "employer", [380, 130, 540, 152], [382, 132, 535, 150], [384, 146], 8.0, p6Shift);
-        addScaledField("p6_branch_office", p6, "ESIC Form-1", "Branch Office (Sec A)", "employer", [86, 322, 190, 340], [86, 322, 190, 340], [88, 335], 8.0, p6Shift);
-        addScaledField("p6_dispensary", p6, "ESIC Form-1", "Dispensary (Sec A)", "employer", [226, 322, 322, 340], [226, 322, 322, 340], [228, 335], 8.0, p6Shift);
+        addScaledField("p6_emp_code", p6, "ESIC Form-1", "Employer's Code No. (Field 9)", "employer", [430, 132, 560, 149], [430, 132, 560, 149], [433, 145], 8.0, p6Shift);
+        addScaledField("p6_branch_office", p6, "ESIC Form-1", "Branch Office (Sec A)", "employer", [105, 323, 188, 340], [105, 323, 188, 340], [107, 336], 8.0, p6Shift);
+        addScaledField("p6_dispensary", p6, "ESIC Form-1", "Dispensary (Sec A)", "employer", [242, 323, 316, 340], [242, 323, 316, 340], [244, 336], 8.0, p6Shift);
         addScaledField("p6_fam2_name", p6, "ESIC Family Particulars", "Family Member 2 Name (e.g. Mother)", "optional", [60, 568, 170, 588], [62, 570, 168, 586], [64, 582], 8.0, p6Shift);
       }
 
@@ -946,15 +960,19 @@
       const p8 = pg(8);
       if (p8) {
         let o = this.rightOf(p8, ["1. Name (in Block Letters)"], { width: 220, height: 15, dx: 30, fallback: [180, 128, 400, 143] });
+        o.pt = [o.pt[0], o.pt[1] - 7];
         addField("p8_name", p8, "EPF Form 2 (Part A)", "Name (Field 1)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
 
         o = this.rightOf(p8, ["2. Father's/Husband's Name"], { width: 220, height: 15, dx: 30, fallback: [180, 144, 400, 159] });
+        o.pt = [o.pt[0], o.pt[1] - 7];
         addField("p8_father", p8, "EPF Form 2 (Part A)", "Father's/Husband's Name (Field 2)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
 
         o = this.rightOf(p8, ["6. Account No."], { width: 180, height: 15, dx: 40, fallback: [175, 200, 355, 215] });
+        o.pt = [o.pt[0], o.pt[1] - 7];
         addField("p8_account_no", p8, "EPF Form 2 (Part A)", "EPF Account No. (Field 6)", "conditional", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
 
         o = this.rightOf(p8, ["8. Date of Joining"], { width: 120, height: 15, dx: 40, fallback: [170, 270, 290, 285] });
+        o.pt = [o.pt[0], o.pt[1] - 7];
         addField("p8_doj", p8, "EPF Form 2 (Part A)", "Date of Joining (Field 8)", "mandatory", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
 
         addScaledField("p8_nom2_name", p8, "EPF Form 2 (Part A)", "EPF Nominee 2 Name (Optional)", "optional", [45, 480, 155, 510], [47, 482, 152, 505], [50, 496]);
@@ -1074,8 +1092,8 @@
       const p17 = pg(17);
       if (p17) {
         const p17Shift = this.getPageAnchorShift(p17, [
-          [["5. Department/Branch/Section"], 48, 77],
-          [["Witnesses"], 48, 390],
+          [["5. Department/Branch/Section"], 42, 109],
+          [["Declaration by witnesses"], 244, 366],
         ]);
         let o = this.rightOf(p17, ["5. Department/Branch/Section where employed."], { width: 180, height: 15, fallback: [260, 75, 440, 90] });
         addField("p17_dept", p17, "Gratuity Form 'F' (Page 2)", "Department / Branch / Section", "mandatory", o.val, o.rect, o.pt);
@@ -1112,6 +1130,7 @@
         fields.push({
           id: "p17_signature",
           page: p17,
+          template_page: 17,
           section: "Gratuity Form 'F' (Page 2)",
           label: "Employee Signature / eSign",
           category: "mandatory",
@@ -1125,8 +1144,10 @@
           font_size: 8.0,
         });
 
-        addScaledField("p17_witness1", p17, "Gratuity Form 'F' (Page 2)", "Witness 1 Name, Address & Signature", "mandatory", [56, 422, 298, 456], [56, 423, 296, 455], [58, 439], 8.0, p17Shift);
-        addScaledField("p17_witness2", p17, "Gratuity Form 'F' (Page 2)", "Witness 2 Name, Address & Signature", "mandatory", [56, 458, 298, 492], [56, 459, 296, 491], [58, 475], 8.0, p17Shift);
+        const wit1Val = readScaled(p17, [56, 422, 298, 456], p17Shift).replace(/^[12]\.\s*/, "").trim();
+        addField("p17_witness1", p17, "Gratuity Form 'F' (Page 2)", "Witness 1 Name, Address & Signature", "mandatory", wit1Val, this.scaleRect(p17, [56, 423, 296, 455], p17Shift), this.scalePt(p17, [58, 439], p17Shift));
+        const wit2Val = readScaled(p17, [56, 458, 298, 492], p17Shift).replace(/^[12]\.\s*/, "").replace(/^Place\s+Date$/i, "").trim();
+        addField("p17_witness2", p17, "Gratuity Form 'F' (Page 2)", "Witness 2 Name, Address & Signature", "mandatory", wit2Val, this.scaleRect(p17, [56, 459, 296, 491], p17Shift), this.scalePt(p17, [58, 475], p17Shift));
 
         o = this.rightOf(p17, ["Place"], { width: 130, height: 14, occurrence: 0, yMin: 475, yMax: 515, fallback: [75, 485, 205, 499] });
         addField("p17_wit_place", p17, "Gratuity Form 'F' (Page 2)", "Witness Place", "mandatory", o.val, o.rect, o.pt);
@@ -1153,23 +1174,28 @@
       // =====================================================================
       // MASTER PROFILE & CROSS-PAGE VALIDATION + AUTO-FILL
       // =====================================================================
+      const printedText = /(will join my duties|start providing services|pin code|telephone|e-mail|day month year|marital status|name & address of the employer|ardom towergen|particulars given by me|place date)/i;
+      const cleanMaster = (v) => {
+        const val = norm(v || "");
+        return !val || printedText.test(val) ? "" : val;
+      };
       const master = {
-        name: raw.p1_name || raw.p5_name || raw.p6_name || raw.p8_name || raw.p10_name || raw.p16_name || "",
-        father_name: raw.p1_father_name || raw.p6_father || raw.p8_father || "",
+        name: cleanMaster(raw.p1_name) || cleanMaster(raw.p5_name) || cleanMaster(raw.p6_name) || cleanMaster(raw.p8_name) || cleanMaster(raw.p10_name) || cleanMaster(raw.p16_name) || "",
+        father_name: cleanMaster(raw.p1_father_name) || cleanMaster(raw.p6_father) || cleanMaster(raw.p8_father) || "",
         mother_name: raw.p1_mother_name || "",
-        dob: raw.p1_dob || raw.p6_dob || "",
+        dob: cleanMaster(raw.p1_dob) || cleanMaster(raw.p6_dob) || "",
         email: raw.p1_email || "",
         mobile: raw.p1_mobile || "",
         pan: raw.p1_pan || "",
-        curr_addr: raw.p1_curr_addr || raw.p6_pres_addr || "",
+        curr_addr: cleanMaster(raw.p1_curr_addr) || cleanMaster(raw.p6_pres_addr) || "",
         curr_city: raw.p1_curr_city || "",
         curr_state: raw.p1_curr_state || "",
         curr_pin: raw.p1_curr_pin || "",
-        perm_addr: raw.p1_perm_addr || raw.p6_perm_addr || "",
+        perm_addr: cleanMaster(raw.p1_perm_addr) || cleanMaster(raw.p6_perm_addr) || "",
         perm_city: raw.p1_perm_city || "",
         perm_state: raw.p1_perm_state || "",
         perm_pin: raw.p1_perm_pin || "",
-        doj: raw.p5_doj || raw.p6_doj || raw.p8_doj || "",
+        doj: cleanMaster(raw.p5_doj) || cleanMaster(raw.p6_doj) || cleanMaster(raw.p8_doj) || "",
         sign_date: raw.p4_date || raw.p5_date_top || raw.p9_sub_date || raw.p11_date || raw.p17_date || raw.p18_date || raw.p5_doj || "",
         bank_ac: raw.p5_bank_ac || "",
         ifsc: raw.p5_ifsc || "",
@@ -1310,10 +1336,12 @@
     const byPage = {};
     for (const f of fields) {
       if (f.category === "employer") continue;
-      if (["missing", "error", "autofillable"].includes(f.status)) {
+      if (f.status === "error" || (f.status === "missing" && f.category === "mandatory")) {
         const msg = f.issue_message || "Missing";
-        if (!byPage[f.page]) byPage[f.page] = [];
-        byPage[f.page].push(`${f.label} (${msg})`);
+        const tplMatch = /^p(\d+)_/.exec(f.id || "");
+        const cisPage = f.template_page || (tplMatch ? Number(tplMatch[1]) : f.page);
+        if (!byPage[cisPage]) byPage[cisPage] = [];
+        byPage[cisPage].push(`${f.label} (${msg})`);
       }
     }
     const pgs = Object.keys(byPage).map(Number).sort((a, b) => a - b);
@@ -1327,7 +1355,7 @@
       "",
     ];
     for (const pg of pgs) {
-      lines.push(`- Page ${pg}: ${byPage[pg].join("; ")}`);
+      lines.push(`- CIS Page ${pg}: ${byPage[pg].join("; ")}`);
     }
     return lines.join("\n");
   }
