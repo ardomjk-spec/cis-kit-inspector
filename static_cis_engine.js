@@ -812,9 +812,10 @@
       // =====================================================================
       const p5 = pg(5);
       if (p5) {
-        let o = this.rightOf(p5, ["Date"], { width: 120, height: 16, yMax: 70, fallback: [440, 35, 545, 51] });
-        o.val = o.val.replace(/[.…]+/g, "").replace(/\bDate\b/gi, "").trim();
-        addField("p5_date_top", p5, "Bank & Joining Declaration", "Declaration Date", "mandatory", o.val, o.rect, o.pt);
+        let o;
+        const p5DateRect = this.scaleRect(p5, [450, 34, 560, 52]);
+        const p5DateVal = this.textInRect(p5, p5DateRect).replace(/[.…]+/g, "").replace(/\bDate\b/gi, "").trim();
+        addField("p5_date_top", p5, "Bank & Joining Declaration", "Declaration Date", "mandatory", p5DateVal, p5DateRect, this.scalePt(p5, [455, 48]));
 
         const p5NameRect = this.scaleRect(p5, [138, 168, 336, 184]);
         const p5NameVal = this.textInRect(p5, p5NameRect)
@@ -878,7 +879,9 @@
         ]);
         addScaledField("p6_name", p6, "ESIC Form-1", "Insured Person Name (Field 2)", "mandatory", [132, 150, 315, 167], [132, 150, 315, 167], [135, 163], 8.0, p6Shift);
         addScaledField("p6_father", p6, "ESIC Form-1", "Father's/Husband's Name (Field 3)", "mandatory", [132, 168, 315, 185], [132, 168, 315, 185], [135, 181], 8.0, p6Shift);
-        addScaledField("p6_dob", p6, "ESIC Form-1", "Date of Birth (Field 4)", "mandatory", [138, 202, 216, 221], [138, 202, 216, 221], [142, 217], 8.0, p6Shift);
+        const p6DobVal = readScaled(p6, [45, 200, 216, 222], p6Shift)
+          .replace(/\b(DD|MMM|YY|Day|Month|Year)\b/gi, "").replace(/\s+/g, " ").trim();
+        addField("p6_dob", p6, "ESIC Form-1", "Date of Birth (Field 4)", "mandatory", p6DobVal, this.scaleRect(p6, [138, 202, 216, 221], p6Shift), this.scalePt(p6, [142, 217], p6Shift));
         addScaledField("p6_pres_addr", p6, "ESIC Form-1", "Present Address (Field 7)", "mandatory", [45, 261, 188, 283], [45, 261, 188, 283], [48, 276], 8.0, p6Shift);
         addScaledField("p6_perm_addr", p6, "ESIC Form-1", "Permanent Address (Field 8)", "mandatory", [194, 261, 316, 283], [194, 261, 316, 283], [197, 276], 8.0, p6Shift);
 
@@ -899,7 +902,7 @@
           }
         }
 
-        addScaledField("p6_doj", p6, "ESIC Form-1", "Date of Appointment (Field 10)", "mandatory", [430, 158, 560, 177], [430, 158, 560, 177], [433, 172], 8.0, p6Shift);
+        addScaledField("p6_doj", p6, "ESIC Form-1", "Date of Appointment (Field 10)", "mandatory", [385, 158, 560, 177], [430, 158, 560, 177], [433, 172], 8.0, p6Shift);
         addScaledField("p6_nom_name", p6, "ESIC Form-1", "ESIC Nominee Name (Sec c)", "mandatory", [45, 377, 190, 399], [45, 377, 190, 399], [49, 392], 8.0, p6Shift);
         addScaledField("p6_nom_rel", p6, "ESIC Form-1", "ESIC Nominee Relationship (Sec c)", "mandatory", [191, 377, 320, 399], [191, 377, 320, 399], [195, 392], 8.0, p6Shift);
         addScaledField("p6_nom_addr", p6, "ESIC Form-1", "ESIC Nominee Address (Sec c)", "mandatory", [340, 377, 550, 399], [340, 377, 550, 399], [344, 392], 8.0, p6Shift);
@@ -990,9 +993,9 @@
         let o = this.rightOf(p9, ["Date:"], { width: 110, height: 15, yMin: 430, yMax: 480, fallback: [65, 455, 175, 470] });
         addField("p9_sub_date", p9, "EPF Form 2 (Part B - EPS)", "Subscriber Date", "mandatory", o.val.replace(/[.…]+/g, "").trim(), o.rect, o.pt);
 
-        addScaledField("p9_eps_nominee", p9, "EPF Form 2 (Part B - EPS)", "EPS Nominee (if no family)", "conditional", [45, 342, 250, 420], [48, 344, 245, 384], [52, 366], 8.0, p9Shift);
-        addScaledField("p9_eps_nom_dob", p9, "EPF Form 2 (Part B - EPS)", "EPS Nominee Date of Birth", "conditional", [255, 342, 390, 420], [258, 344, 388, 384], [262, 366], 8.0, p9Shift);
-        addScaledField("p9_eps_nom_rel", p9, "EPF Form 2 (Part B - EPS)", "EPS Nominee Relationship", "conditional", [395, 342, 550, 420], [398, 344, 545, 384], [402, 366], 8.0, p9Shift);
+        addScaledField("p9_eps_nominee", p9, "EPF Form 2 (Part B - EPS)", "EPS Nominee (if no family)", "conditional", [45, 362, 250, 432], [48, 364, 245, 430], [52, 380], 8.0, p9Shift);
+        addScaledField("p9_eps_nom_dob", p9, "EPF Form 2 (Part B - EPS)", "EPS Nominee Date of Birth", "conditional", [255, 362, 390, 432], [258, 364, 388, 430], [262, 380], 8.0, p9Shift);
+        addScaledField("p9_eps_nom_rel", p9, "EPF Form 2 (Part B - EPS)", "EPS Nominee Relationship", "conditional", [395, 362, 550, 432], [398, 364, 545, 430], [402, 380], 8.0, p9Shift);
 
         o = this.rightOf(p9, ["Place :"], { width: 110, height: 15, yMin: 550, fallback: [75, 620, 185, 635] });
         addField("p9_emp_place", p9, "EPF Form 2 (Employer Cert)", "Employer Place", "employer", o.val.replace(/[.…:]+/g, "").trim(), o.rect, o.pt);
@@ -1591,10 +1594,11 @@
           const [x0, y0, x1] = rect;
           const wrapSize = Math.max(6.5, fontSize - 1.0);
           const lines = wrapLines(val, font, wrapSize, Math.max(40, x1 - x0 - 4));
+          const baseY = pt && pt.length === 2 ? Number(pt[1]) : y0 + wrapSize + 2;
           lines.forEach((ln, idx) => {
             page.drawText(ln, {
-              x: ox + x0 + 2,
-              y: oy + pageH - (y0 + wrapSize + 2 + idx * (wrapSize * 1.2)),
+              x: ox + (pt && pt.length === 2 ? Number(pt[0]) : x0 + 2),
+              y: oy + pageH - (baseY + idx * (wrapSize * 1.2)),
               size: wrapSize,
               font,
               color: inkColor,
