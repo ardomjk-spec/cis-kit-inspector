@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261217fix5"></script>
+  <script src="static_cis_engine.js?v=20261217fix8"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -822,6 +822,25 @@
   </div>
 </div>
 
+<!-- Auto-Fill Review Modal -->
+<div class="modal-backdrop" id="autofill-review-modal">
+  <div class="modal modal-wide">
+    <h3>Review Auto-Fill</h3>
+    <p style="margin:0;font-size:13px;color:var(--muted);">Only blank fields are listed. Employer portion is never auto-filled. Untick anything you do not want, then apply.</p>
+    <div id="autofill-review-list" style="max-height:52vh;overflow:auto;display:flex;flex-direction:column;gap:6px;"></div>
+    <div class="modal-row" style="justify-content:space-between;">
+      <div class="modal-row">
+        <button type="button" onclick="toggleReviewAll(true)">Select All</button>
+        <button type="button" onclick="toggleReviewAll(false)">Clear All</button>
+      </div>
+      <div class="modal-row" style="margin-left:auto;">
+        <button type="button" onclick="closeModal('autofill-review-modal')">Cancel</button>
+        <button type="button" class="primary" onclick="applyReviewedAutoFill()">Apply Selected</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <!-- Discrepancy Message Modal -->
 <div class="modal-backdrop" id="report-modal">
   <div class="modal">
@@ -1579,9 +1598,31 @@
   }
 
   function autoFillAll() {
+    const pending = state.fields.filter(f => f.suggested_value && !state.edits[f.id] && f.status === "autofillable" && f.category !== "employer" && !f.current_value);
+    if (pending.length === 0) { alert("No additional auto-fillable suggestions remaining."); return; }
+    const list = document.getElementById("autofill-review-list");
+    list.innerHTML = pending.map(f => `
+      <label style="display:flex;gap:10px;align-items:flex-start;border:1px solid var(--border);border-radius:8px;padding:8px 10px;cursor:pointer;">
+        <input type="checkbox" class="autofill-review-check" value="${f.id}" checked style="margin-top:3px;">
+        <span style="flex:1;min-width:0;">
+          <strong>CIS Page ${f.template_page || f.page}</strong> — ${escapeHtml(f.label)}<br>
+          <span style="color:var(--muted);font-size:12px;">${escapeHtml(f.issue_message || "Auto-fill")}</span><br>
+          <span style="word-break:break-word;">${escapeHtml(f.suggested_value)}</span>
+        </span>
+      </label>`).join("");
+    document.getElementById("autofill-review-modal").classList.add("open");
+  }
+
+  function toggleReviewAll(on) {
+    document.querySelectorAll(".autofill-review-check").forEach(c => { c.checked = on; });
+  }
+
+  function applyReviewedAutoFill() {
+    const chosen = new Set([...document.querySelectorAll(".autofill-review-check:checked")].map(c => c.value));
+    closeModal("autofill-review-modal");
     let count = 0;
     state.fields.forEach(f => {
-      if (f.suggested_value && !state.edits[f.id] && f.status === "autofillable") {
+      if (chosen.has(f.id) && f.suggested_value && !state.edits[f.id] && f.status === "autofillable" && f.category !== "employer" && !f.current_value) {
         state.edits[f.id] = f.suggested_value;
         markAutoFilledPage(f);
         count++;
