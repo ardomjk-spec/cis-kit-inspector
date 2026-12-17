@@ -1180,14 +1180,17 @@
         return !val || printedText.test(val) ? "" : val;
       };
       const master = {
-        name: cleanMaster(raw.p1_name) || cleanMaster(raw.p5_name) || cleanMaster(raw.p6_name) || cleanMaster(raw.p8_name) || cleanMaster(raw.p10_name) || cleanMaster(raw.p16_name) || "",
-        father_name: cleanMaster(raw.p1_father_name) || cleanMaster(raw.p6_father) || cleanMaster(raw.p8_father) || "",
-        mother_name: raw.p1_mother_name || "",
+        name: cleanMaster(raw.p1_name) || cleanMaster(raw.p5_name) || cleanMaster(raw.p5_sig_name) || cleanMaster(raw.p6_name) || cleanMaster(raw.p6_tic_name) || cleanMaster(raw.p8_name) || cleanMaster(raw.p10_name) || cleanMaster(raw.p11_name) || cleanMaster(raw.p12_name) || cleanMaster(raw.p14_name) || cleanMaster(raw.p15_name_top) || cleanMaster(raw.p15_name_bot) || cleanMaster(raw.p16_name) || "",
+        father_name: cleanMaster(raw.p1_father_name) || cleanMaster(raw.p6_father) || cleanMaster(raw.p8_father) || cleanMaster(raw.p12_father) ||
+          (/^father$/i.test(raw.p6_nom_rel || "") ? cleanMaster(raw.p6_nom_name) : "") ||
+          (/^father$/i.test(raw.p1_curr_rel || "") ? cleanMaster(raw.p1_curr_contact) : "") ||
+          (/^father$/i.test(raw.p1_perm_rel || "") ? cleanMaster(raw.p1_perm_contact) : "") || "",
+        mother_name: raw.p1_mother_name || (/^mother$/i.test(raw.p6_nom_rel || "") ? cleanMaster(raw.p6_nom_name) : "") || "",
         dob: cleanMaster(raw.p1_dob) || cleanMaster(raw.p6_dob) || "",
-        email: raw.p1_email || "",
-        mobile: raw.p1_mobile || "",
+        email: raw.p1_email || (/@/.test(raw.p6_ip_email || "") ? raw.p6_ip_email : "") || "",
+        mobile: raw.p1_mobile || raw.p5_mobile || (/^[+\d][\d\s-]{7,}$/.test(raw.p6_ip_email || "") ? raw.p6_ip_email : "") || "",
         pan: raw.p1_pan || "",
-        curr_addr: cleanMaster(raw.p1_curr_addr) || cleanMaster(raw.p6_pres_addr) || "",
+        curr_addr: cleanMaster(raw.p1_curr_addr) || cleanMaster(raw.p5_addr) || cleanMaster(raw.p6_pres_addr) || cleanMaster(raw.p6_nom_addr) || "",
         curr_city: raw.p1_curr_city || "",
         curr_state: raw.p1_curr_state || "",
         curr_pin: raw.p1_curr_pin || "",
@@ -1196,7 +1199,7 @@
         perm_state: raw.p1_perm_state || "",
         perm_pin: raw.p1_perm_pin || "",
         doj: cleanMaster(raw.p5_doj) || cleanMaster(raw.p6_doj) || cleanMaster(raw.p8_doj) || "",
-        sign_date: raw.p4_date || raw.p5_date_top || raw.p9_sub_date || raw.p11_date || raw.p17_date || raw.p18_date || raw.p5_doj || "",
+        sign_date: raw.p4_date || raw.p5_date_top || raw.p9_sub_date || raw.p11_date || raw.p15_date || raw.p17_date || raw.p17_wit_date || raw.p18_date || raw.p5_doj || "",
         bank_ac: raw.p5_bank_ac || "",
         ifsc: raw.p5_ifsc || "",
         bank_name: raw.p5_bank_name || "",
@@ -1310,6 +1313,109 @@
         }
       }
 
+      // 6. Generic cross-page auto-fill: if the candidate already entered the
+      // same information anywhere else in the kit, suggest it for every blank
+      // candidate field of that type. Employer fields are never auto-filled.
+      const pickFromGroup = (ids, accept = null) => {
+        const counts = new Map();
+        ids.forEach((id, idx) => {
+          const fr = fmap[id];
+          if (!fr || fr.category === "employer") return;
+          const val = norm(fr.current_value || "");
+          if (!val || printedText.test(val)) return;
+          if (accept && !accept(val)) return;
+          const key = val.toUpperCase();
+          const prev = counts.get(key);
+          if (prev) prev.count += 1;
+          else counts.set(key, { val, count: 1, idx, source: fr });
+        });
+        let best = null;
+        for (const item of counts.values()) {
+          if (!best || item.count > best.count || (item.count === best.count && item.idx < best.idx)) best = item;
+        }
+        return best;
+      };
+      const applyGroup = (ids, accept = null) => {
+        const best = pickFromGroup(ids, accept);
+        if (!best) return;
+        for (const id of ids) {
+          const fr = fmap[id];
+          if (!fr || fr.category === "employer" || fr.status !== "missing") continue;
+          if (accept && id === "p1_email" && !best.val.includes("@")) continue;
+          fr.status = "autofillable";
+          fr.suggested_value = best.val;
+          fr.issue_message = `Auto-fill from CIS Page ${best.source.template_page || best.source.page} (${best.source.label})`;
+        }
+      };
+
+      applyGroup(["p1_name", "p5_name", "p5_sig_name", "p6_name", "p6_tic_name", "p8_name", "p10_name", "p11_name", "p12_name", "p14_name", "p15_name_top", "p15_name_bot", "p16_name"]);
+      applyGroup(["p1_father_name", "p6_father", "p8_father", "p12_father"]);
+      applyGroup(["p1_dob", "p6_dob"]);
+      applyGroup(["p1_email", "p6_ip_email"], (v) => v.includes("@"));
+      applyGroup(["p1_mobile", "p5_mobile"]);
+      applyGroup(["p1_curr_addr", "p5_addr", "p6_pres_addr"]);
+      applyGroup(["p1_perm_addr", "p6_perm_addr"]);
+      applyGroup(["p5_doj", "p6_doj", "p8_doj"]);
+      applyGroup(["p4_date", "p5_date_top", "p9_sub_date", "p11_date", "p15_date", "p17_date", "p17_wit_date", "p18_date"]);
+      applyGroup(["p6_nom_rel", "p9_eps_nom_rel", "p16_nom_rel"]);
+      applyGroup(["p11_place", "p15_place", "p17_place", "p17_wit_place"]);
+      applyGroup(["p1_spouse_name", "p9_eps_fam1"]);
+      applyGroup(["p2_fam1_name", "p7_fam1_name"]);
+      applyGroup(["p2_fam1_dob", "p7_fam1_dob"]);
+      applyGroup(["p2_fam2_name", "p7_fam2_name"]);
+      applyGroup(["p2_fam2_dob", "p7_fam2_dob"]);
+
+      // Derived candidate auto-fills from entries already present in the kit.
+      const setAuto = (id, val, msg) => {
+        const fr = fmap[id];
+        if (fr && fr.category !== "employer" && fr.status === "missing" && norm(val || "")) {
+          fr.status = "autofillable";
+          fr.suggested_value = norm(val);
+          fr.issue_message = msg;
+        }
+      };
+      // Father/mother identified through nominee or contact relationship.
+      if (master.father_name) {
+        setAuto("p1_father_name", master.father_name, "Auto-fill Father identified elsewhere in kit");
+        setAuto("p6_father", master.father_name, "Auto-fill Father identified elsewhere in kit");
+        setAuto("p8_father", master.father_name, "Auto-fill Father identified elsewhere in kit");
+        setAuto("p12_father", master.father_name, "Auto-fill Father identified elsewhere in kit");
+        setAuto("p2_fam1_name", master.father_name, "Auto-fill Father as Family Member 1");
+        setAuto("p7_fam1_name", master.father_name, "Auto-fill Father in ESIC family table");
+        setAuto("p7_fam1_rel", "FATHER", "Auto-fill Relationship");
+        setAuto("p7_fam1_town", master.perm_city || master.curr_city, "Auto-fill from Permanent/Current City");
+        setAuto("p7_fam1_state", master.perm_state || master.curr_state, "Auto-fill from Permanent/Current State");
+        setAuto("p9_eps_nom_dob", master.father_dob, "Auto-fill Father DOB from Page 2");
+        if (!raw.p6_nom_name) setAuto("p6_nom_name", master.father_name, "Auto-fill Nominee (Father)");
+        if (!raw.p6_nom_rel) setAuto("p6_nom_rel", "FATHER", "Auto-fill Relationship");
+        if (!raw.p16_nom_name) setAuto("p16_nom_name", master.perm_addr ? `${master.father_name}, ${master.perm_addr}` : master.father_name, "Auto-fill Father as Gratuity Nominee");
+        if (!raw.p9_eps_nominee) setAuto("p9_eps_nominee", master.curr_addr ? `${master.father_name} (${master.curr_addr})` : master.father_name, "Auto-fill Father as EPS Nominee");
+      }
+      if (master.mother_name) {
+        setAuto("p1_mother_name", master.mother_name, "Auto-fill Mother identified elsewhere in kit");
+        setAuto("p2_fam2_name", master.mother_name, "Auto-fill Mother as Family Member 2");
+        setAuto("p7_fam2_name", master.mother_name, "Auto-fill Mother in ESIC family table");
+        setAuto("p7_fam2_rel", "MOTHER", "Auto-fill Relationship");
+        setAuto("p7_fam2_town", master.perm_city || master.curr_city, "Auto-fill from Permanent/Current City");
+        setAuto("p7_fam2_state", master.perm_state || master.curr_state, "Auto-fill from Permanent/Current State");
+      }
+      if (master.father_dob) {
+        setAuto("p2_fam1_dob", master.father_dob, "Auto-fill Father DOB");
+        setAuto("p7_fam1_dob", master.father_dob, "Auto-fill Father DOB/Age");
+      }
+      // Nominee address / place / date fallbacks from candidate's own entries.
+      setAuto("p6_nom_addr", master.curr_addr || master.perm_addr, "Auto-fill from Candidate Address");
+      setAuto("p11_place", master.curr_city, "Auto-fill from Current City");
+      setAuto("p15_place", master.curr_city, "Auto-fill from Current City");
+      setAuto("p17_place", master.curr_city, "Auto-fill from Current City");
+      setAuto("p17_wit_place", master.curr_city, "Auto-fill from Current City");
+      setAuto("p17_village", master.perm_city, "Auto-fill from Permanent City");
+      setAuto("p17_district", master.perm_city, "Auto-fill from Permanent City");
+      setAuto("p17_state", master.perm_state, "Auto-fill from Permanent State");
+      setAuto("p17_post", master.designation, "Auto-fill Designation already in kit");
+      for (const id of ["p4_date", "p5_date_top", "p9_sub_date", "p11_date", "p15_date", "p17_date", "p17_wit_date", "p18_date"]) {
+        setAuto(id, master.sign_date, "Auto-fill Signing Date already in kit");
+      }
       const stats = {
         total: fields.length,
         filled: fields.filter((f) => f.status === "filled").length,
