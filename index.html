@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261217fix3"></script>
+  <script src="static_cis_engine.js?v=20261217fix4"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -1581,7 +1581,7 @@
   function autoFillAll() {
     let count = 0;
     state.fields.forEach(f => {
-      if (f.suggested_value && !state.edits[f.id] && (f.status === "autofillable" || f.status === "error")) {
+      if (f.suggested_value && !state.edits[f.id] && f.status === "autofillable") {
         state.edits[f.id] = f.suggested_value;
         markAutoFilledPage(f);
         count++;
