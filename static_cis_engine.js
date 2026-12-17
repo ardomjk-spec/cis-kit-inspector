@@ -860,7 +860,7 @@
         o = this.rightOf(p5, ["Name:"], { width: 220, height: 16, occurrence: 0, yMin: 650, yMax: 720, fallback: [105, 675, 325, 691] });
         addField("p5_sig_name", p5, "Bank & Joining Declaration", "Signatory Name", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
-        o = this.below(p5, ["Current Address:"], { width: 300, height: 18, dy: 2, yMin: 680, fallback: [105, 710, 405, 728] });
+        o = this.rightOf(p5, ["Current Address:"], { width: 340, height: 20, yMin: 680, fallback: [115, 708, 455, 728] });
         addField("p5_addr", p5, "Bank & Joining Declaration", "Current Address", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
         o = this.rightOf(p5, ["Mobile No."], { width: 180, height: 16, occurrence: 0, yMin: 720, yMax: 780, fallback: [105, 745, 285, 761] });
@@ -1590,7 +1590,8 @@
 
       if (val && pt && pt.length === 2) {
         const useMovedWrap = Boolean(edit.custom_moved);
-        if (rect && rect.length === 4 && val.length > 26 && !useMovedWrap) {
+        const rectH = rect && rect.length === 4 ? rect[3] - rect[1] : 0;
+        if (rect && rect.length === 4 && val.length > 26 && rectH >= 28 && !useMovedWrap) {
           const [x0, y0, x1] = rect;
           const wrapSize = Math.max(6.5, fontSize - 1.0);
           const lines = wrapLines(val, font, wrapSize, Math.max(40, x1 - x0 - 4));
@@ -1618,10 +1619,16 @@
             });
           });
         } else {
+          let fitSize = fontSize;
+          if (rect && rect.length === 4) {
+            const availW = Math.max(30, rect[2] - Number(pt[0]) - 2);
+            const textW = font.widthOfTextAtSize(val, fontSize);
+            if (textW > availW) fitSize = Math.max(6.0, fontSize * availW / textW);
+          }
           page.drawText(val, {
             x: ox + Number(pt[0]),
             y: oy + pageH - Number(pt[1]),
-            size: fontSize,
+            size: fitSize,
             font,
             color: inkColor,
           });
