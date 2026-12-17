@@ -1016,6 +1016,20 @@
         let o = this.rightOf(p10, ["A. I,"], { width: 155, height: 14, fallback: [65, 52, 220, 66] });
         addField("p10_name", p10, "Company Nomination", "Candidate Name", "mandatory", o.val.replace(/_/g, "").trim(), o.rect, o.pt);
 
+        const aCols = [
+          ["name", "Nominee Name", [67, 165], 70],
+          ["dob", "Nominee Date of Birth", [165, 220], 168],
+          ["mobile", "Nominee Mobile / Email", [220, 300], 223],
+          ["addr", "Nominee Address", [300, 405], 303],
+          ["rel", "Nominee Relationship", [405, 475], 408],
+          ["pct", "Nominee Proportion (%)", [475, 553], 478],
+        ];
+        [[164, 198], [198, 232]].forEach(([ry0, ry1], ri) => {
+          for (const [ckey, clbl, [cx0, cx1], px] of aCols) {
+            addScaledField(`p10_partA${ri + 1}_${ckey}`, p10, "Company Nomination Part A", `Part A Row ${ri + 1} ${clbl}`, ri === 0 ? "mandatory" : "optional", [cx0, ry0, cx1, ry1], [cx0 + 2, ry0 + 2, cx1 - 2, ry1 - 2], [px, ry0 + 18], 7.5, p10Shift);
+          }
+        });
+
         const cName = readScaled(p10, [75, 425, 185, 455], p10Shift);
         const cAge = readScaled(p10, [185, 425, 235, 455], p10Shift);
         const cAddr = readScaled(p10, [235, 425, 365, 455], p10Shift);
@@ -1027,6 +1041,16 @@
         addField("p10_partC_addr", p10, "Company Nomination", "Part C Contingent Nominee Address", "conditional", cAddr, this.scaleRect(p10, [237, 428, 363, 452], p10Shift), this.scalePt(p10, [240, 443], p10Shift));
         addField("p10_partC_rel", p10, "Company Nomination", "Part C Contingent Nominee Relationship", "conditional", cRel, this.scaleRect(p10, [367, 428, 438, 452], p10Shift), this.scalePt(p10, [370, 443], p10Shift));
         addField("p10_partC_pct", p10, "Company Nomination", "Part C Contingent Proportion (%)", "conditional", cPct, this.scaleRect(p10, [440, 428, 550, 452], p10Shift), this.scalePt(p10, [445, 443], p10Shift));
+        const c2Cols = [
+          ["name", "Contingent Nominee 2 Name", [75, 185], 80],
+          ["age", "Contingent Nominee 2 Age", [185, 235], 190],
+          ["addr", "Contingent Nominee 2 Address", [235, 365], 240],
+          ["rel", "Contingent Nominee 2 Relationship", [365, 440], 370],
+          ["pct", "Contingent Nominee 2 Proportion (%)", [440, 553], 445],
+        ];
+        for (const [ckey, clbl, [cx0, cx1], px] of c2Cols) {
+          addScaledField(`p10_partC2_${ckey}`, p10, "Company Nomination", `Part C ${clbl}`, "optional", [cx0, 462, cx1, 496], [cx0 + 2, 464, cx1 - 2, 494], [px, 480], 7.5, p10Shift);
+        }
         if (cPct && !cName) {
           p10C.status = "error";
           p10C.issue_message = `Proportion '${cPct}%' filled in Part C, but Contingent Nominee details are blank`;
@@ -1210,6 +1234,8 @@
         designation: raw.p9_emp_desig || "",
         father_dob: raw.p2_fam1_dob || "",
         father_age: p2 ? readScaled(p2, [282, 102, 315, 124]) : "",
+        mother_dob: raw.p2_fam2_dob || "",
+        mother_age: p2 ? (readScaled(p2, [282, 123, 315, 140]) || readScaled(p2, [282, 140, 315, 162])) : "",
       };
 
       if (!master.sign_date && p4) {
@@ -1384,6 +1410,46 @@
         if (/^father$/i.test(raw.p6_nom_rel || "") || (master.father_name && similar(raw.p6_nom_name, master.father_name) >= 0.6)) {
           setAuto("p16_nom_age", master.father_age, "Auto-fill Father's Age from Page 2");
           setAuto("p9_eps_nom_dob", master.father_dob, "Auto-fill Father DOB from Page 2");
+        }
+      }
+      // Page 10 Part A (main nominee) + Part C (contingent nominee)
+      if (fmap.p10_partC_name && fmap.p10_partC_name.status === "error" && !fmap.p10_partC_name.current_value) {
+        fmap.p10_partC_name.status = "missing";
+      }
+      {
+        const nomName = raw.p6_nom_name || master.father_name;
+        const nomIsFather = master.father_name && similar(nomName, master.father_name) >= 0.6;
+        const nomIsMother = master.mother_name && similar(nomName, master.mother_name) >= 0.6;
+        const otherName = nomIsFather ? master.mother_name : master.father_name;
+        const otherRel = nomIsFather ? "MOTHER" : "FATHER";
+        const otherDob = nomIsFather ? master.mother_dob : master.father_dob;
+        const otherAge = nomIsFather ? master.mother_age : master.father_age;
+        const nomDob = nomIsFather ? master.father_dob : nomIsMother ? master.mother_dob : "";
+        const nomAge = nomIsFather ? master.father_age : nomIsMother ? master.mother_age : "";
+        const nomRel = raw.p6_nom_rel && !/^son$/i.test(raw.p6_nom_rel) ? raw.p6_nom_rel : nomIsFather ? "FATHER" : nomIsMother ? "MOTHER" : "";
+        if (nomName) {
+          setAuto("p10_partA1_name", nomName, "Auto-fill Nominee entered on CIS Page 6");
+          setAuto("p10_partA1_dob", nomDob, "Auto-fill Nominee DOB from Page 2");
+          setAuto("p10_partA1_mobile", master.mobile, "Auto-fill Mobile already in kit");
+          setAuto("p10_partA1_addr", raw.p6_nom_addr || master.curr_addr, "Auto-fill Nominee Address already in kit");
+          setAuto("p10_partA1_rel", nomRel, "Auto-fill Nominee Relationship");
+          setAuto("p10_partC2_name", nomName, "Auto-fill Nominee entered on CIS Page 6");
+          setAuto("p10_partC2_age", nomAge, "Auto-fill Nominee Age from Page 2");
+          setAuto("p10_partC2_addr", master.perm_addr || master.curr_addr, "Auto-fill Address already in kit");
+          setAuto("p10_partC2_rel", nomRel, "Auto-fill Nominee Relationship");
+          setAuto("p10_partC2_pct", "100%", "Auto-fill 100% share");
+        }
+        if (otherName) {
+          setAuto("p10_partA2_name", otherName, `Auto-fill ${otherRel} already in kit`);
+          setAuto("p10_partA2_dob", otherDob, `Auto-fill ${otherRel} DOB from Page 2`);
+          setAuto("p10_partA2_mobile", master.mobile, "Auto-fill Mobile already in kit");
+          setAuto("p10_partA2_addr", master.perm_addr || master.curr_addr, "Auto-fill Address already in kit");
+          setAuto("p10_partA2_rel", otherRel, "Auto-fill Relationship");
+          setAuto("p10_partC_name", otherName, `Auto-fill Contingent Nominee (${otherRel}) already in kit`);
+          setAuto("p10_partC_age", otherAge, `Auto-fill ${otherRel} Age from Page 2`);
+          setAuto("p10_partC_addr", master.perm_addr || master.curr_addr, "Auto-fill Address already in kit");
+          setAuto("p10_partC_rel", otherRel, "Auto-fill Relationship");
+          setAuto("p10_partC_pct", "100%", "Auto-fill 100% share");
         }
       }
       setAuto("p17_state", master.perm_state, "Auto-fill from Permanent State");
