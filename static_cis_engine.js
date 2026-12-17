@@ -431,6 +431,7 @@
         let cleanVal = norm(val);
         if ([":-", ":", "-", "................", "……………………"].includes(cleanVal)) cleanVal = "";
         if (/^[_.\-…\s]+$/.test(cleanVal)) cleanVal = "";
+        cleanVal = cleanVal.replace(/^(MALE|FEMALE)(?=\d)/i, "");
         raw[id] = cleanVal;
         const status = category === "employer" && !cleanVal ? "employer" : cleanVal ? "filled" : "missing";
         const tplMatch = /^p(\d+)_/.exec(id);
@@ -549,7 +550,7 @@
         o = this.rightOf(p1, ["Pin:"], { width: 100, height: 14, occurrence: 0, yMin: 395, yMax: 430, fallback: [65, 405, 165, 419] });
         addField("p1_curr_pin", p1, "Current Address", "Current Pin Code", "mandatory", o.val, o.rect, o.pt);
 
-        o = this.rightOf(p1, ["Nearest Landmark:"], { width: 180, height: 18, occurrence: 0, yMin: 395, yMax: 440, fallback: [295, 405, 475, 423] });
+        o = this.rightOf(p1, ["Nearest Landmark:"], { width: 180, height: 32, occurrence: 0, yMin: 395, yMax: 440, fallback: [295, 405, 475, 423] });
         addField("p1_curr_landmark", p1, "Current Address", "Current Nearest Landmark", "mandatory", o.val, o.rect, o.pt);
 
         o = this.rightOf(p1, ["Contact Person at the address if any:"], { width: 180, height: 15, fallback: [195, 428, 375, 443] });
@@ -720,13 +721,13 @@
         addField("p3_emp1_name", p3, "Employment Record 1", "Employer Name", "conditional", o.val, o.rect, o.pt);
 
         if (hasEmp1) {
-          o = this.below(p3, ["Employee ID"], { width: 100, height: 16, occurrence: 0, yMax: 140, fallback: [260, 108, 360, 124] });
+          o = this.below(p3, ["Employee ID"], { width: 100, height: 34, occurrence: 0, yMax: 140, fallback: [260, 108, 360, 124] });
           addField("p3_emp1_id", p3, "Employment Record 1", "Employee ID", "conditional", o.val, o.rect, o.pt);
 
-          o = this.below(p3, ["From (mm/yy)"], { width: 90, height: 16, occurrence: 0, yMax: 140, fallback: [360, 108, 450, 124] });
+          o = this.below(p3, ["From (mm/yy)"], { width: 90, height: 34, occurrence: 0, yMax: 140, fallback: [360, 108, 450, 124] });
           addField("p3_emp1_from", p3, "Employment Record 1", "From (mm/yy)", "mandatory", o.val, o.rect, o.pt);
 
-          o = this.below(p3, ["To (mm/yy)"], { width: 90, height: 16, occurrence: 0, yMax: 140, fallback: [455, 108, 545, 124] });
+          o = this.below(p3, ["To (mm/yy)"], { width: 90, height: 34, occurrence: 0, yMax: 140, fallback: [455, 108, 545, 124] });
           addField("p3_emp1_to", p3, "Employment Record 1", "To (mm/yy)", "mandatory", o.val, o.rect, o.pt);
 
           o = this.rightOf(p3, ["Phone Number"], { width: 100, height: 15, occurrence: 0, yMin: 110, yMax: 170, fallback: [455, 130, 550, 145] });
@@ -766,7 +767,7 @@
         o = this.rightOf(p3, ["Relationship:"], { width: 180, height: 14, occurrence: 0, yMin: 605, yMax: 645, fallback: [110, 614, 280, 628] });
         addField("p3_rel_ardom_rel", p3, "Relatives at Ardom", "Relative Relationship", "optional", o.val, o.rect, o.pt);
 
-        addScaledField("p3_hindi_speak", p3, "Languages", "Hindi - Speak (Y/N)", "mandatory", [415, 685, 545, 712], [415, 688, 545, 708], [422, 704]);
+        addScaledField("p3_hindi_speak", p3, "Languages", "Hindi - Speak (Y/N)", "mandatory", [415, 672, 545, 696], [415, 674, 545, 694], [422, 690]);
         const l3Rect = this.scaleRect(p3, [88, 725, 160, 745]);
         addField("p3_lang3_name", p3, "Languages", "Language 3 Name (Optional)", "optional", this.textInRect(p3, l3Rect).replace(/3_+/g, ""), this.scaleRect(p3, [88, 726, 160, 743]), this.scalePt(p3, [90, 740]));
         const l4Rect = this.scaleRect(p3, [88, 745, 160, 765]);
@@ -1199,7 +1200,7 @@
         perm_state: raw.p1_perm_state || "",
         perm_pin: raw.p1_perm_pin || "",
         doj: cleanMaster(raw.p5_doj) || cleanMaster(raw.p6_doj) || cleanMaster(raw.p8_doj) || "",
-        sign_date: raw.p4_date || raw.p5_date_top || raw.p9_sub_date || raw.p11_date || raw.p15_date || raw.p17_date || raw.p17_wit_date || raw.p18_date || raw.p5_doj || "",
+        sign_date: raw.p4_date || raw.p5_date_top || raw.p9_sub_date || raw.p11_date || raw.p15_date || raw.p17_date || raw.p17_wit_date || "",
         bank_ac: raw.p5_bank_ac || "",
         ifsc: raw.p5_ifsc || "",
         bank_name: raw.p5_bank_name || "",
@@ -1271,37 +1272,16 @@
 
       // 5. Auto-fill rules
       const autofillMap = {
-        p1_residing_till: ["PRESENT", "Can auto-fill 'PRESENT'"],
-        p1_passport: [!raw.p1_passport ? "NA" : "", "Mark 'NA' if no passport"],
-        p1_prev_uan: ["NA", "Mark 'NA' if first PF account"],
-        p1_prev_esi: ["NA", "Mark 'NA' if no prior ESIC IP"],
-        p3_rel_ardom: ["NA", "Mark 'NA' if no relatives at Ardom"],
-        p3_med_illness: ["NO", "Mark 'NO' if no major illness"],
         p5_sig_name: [master.name, "Auto-fill from Page 1 Name"],
         p5_addr: [master.curr_addr, "Auto-fill from Page 1 Current Address"],
         p5_mobile: [master.mobile, "Auto-fill from Page 1 Mobile"],
         p6_ip_email: [master.email || master.mobile, "Auto-fill from Page 1 Email"],
-        p6_nom_name: [master.father_name, "Auto-fill Nominee (Father)"],
-        p6_nom_addr: [master.curr_addr, "Auto-fill from Current Address"],
         p9_sub_date: [master.sign_date, "Auto-fill Signing Date"],
-        p9_eps_nominee: [master.father_name ? `${master.father_name} (${master.curr_addr})` : "", "Auto-fill Father as EPS Nominee (since unmarried)"],
-        p11_place: [master.curr_city, "Auto-fill from Current City"],
         p11_date: [master.sign_date, "Auto-fill Signing Date"],
         p15_date: [master.sign_date, "Auto-fill Signing Date"],
-        p15_place: [master.curr_city, "Auto-fill from Current City"],
-        p16_nom_name: [master.father_name ? `${master.father_name}, ${master.perm_addr}` : "", "Auto-fill Father from Page 1/8"],
-        p16_nom_rel: [master.father_name ? "FATHER" : "", "Auto-fill Relationship"],
-        p16_nom_age: [master.father_age, "Auto-fill Father's Age from Page 2"],
-        p16_nom_pct: [master.father_name ? "100%" : "", "Auto-fill 100% share"],
         p17_post: [master.designation, "Auto-fill Designation from Page 9"],
-        p17_village: [master.perm_city, "Auto-fill from Permanent City"],
-        p17_district: [master.perm_city, "Auto-fill from Permanent City"],
         p17_state: [master.perm_state, "Auto-fill from Permanent State"],
-        p17_place: [master.curr_city, "Auto-fill from Current City"],
         p17_date: [master.sign_date, "Auto-fill Signing Date"],
-        p17_wit_place: [master.curr_city, "Auto-fill from Current City"],
-        p17_wit_date: [master.sign_date, "Auto-fill Signing Date"],
-        p18_date: [master.sign_date, "Auto-fill Signing Date"],
       };
 
       for (const [fid, [sug, msg]] of Object.entries(autofillMap)) {
@@ -1356,9 +1336,9 @@
       applyGroup(["p1_curr_addr", "p5_addr", "p6_pres_addr"]);
       applyGroup(["p1_perm_addr", "p6_perm_addr"]);
       applyGroup(["p5_doj", "p6_doj", "p8_doj"]);
-      applyGroup(["p4_date", "p5_date_top", "p9_sub_date", "p11_date", "p15_date", "p17_date", "p17_wit_date", "p18_date"]);
+      applyGroup(["p4_date", "p5_date_top", "p9_sub_date", "p11_date", "p15_date", "p17_date"]);
       applyGroup(["p6_nom_rel", "p9_eps_nom_rel", "p16_nom_rel"]);
-      applyGroup(["p11_place", "p15_place", "p17_place", "p17_wit_place"]);
+      applyGroup(["p11_place", "p15_place", "p17_place"]);
       applyGroup(["p1_spouse_name", "p9_eps_fam1"]);
       applyGroup(["p2_fam1_name", "p7_fam1_name"]);
       applyGroup(["p2_fam1_dob", "p7_fam1_dob"]);
@@ -1383,37 +1363,32 @@
         setAuto("p2_fam1_name", master.father_name, "Auto-fill Father as Family Member 1");
         setAuto("p7_fam1_name", master.father_name, "Auto-fill Father in ESIC family table");
         setAuto("p7_fam1_rel", "FATHER", "Auto-fill Relationship");
-        setAuto("p7_fam1_town", master.perm_city || master.curr_city, "Auto-fill from Permanent/Current City");
-        setAuto("p7_fam1_state", master.perm_state || master.curr_state, "Auto-fill from Permanent/Current State");
-        setAuto("p9_eps_nom_dob", master.father_dob, "Auto-fill Father DOB from Page 2");
-        if (!raw.p6_nom_name) setAuto("p6_nom_name", master.father_name, "Auto-fill Nominee (Father)");
-        if (!raw.p6_nom_rel) setAuto("p6_nom_rel", "FATHER", "Auto-fill Relationship");
-        if (!raw.p16_nom_name) setAuto("p16_nom_name", master.perm_addr ? `${master.father_name}, ${master.perm_addr}` : master.father_name, "Auto-fill Father as Gratuity Nominee");
-        if (!raw.p9_eps_nominee) setAuto("p9_eps_nominee", master.curr_addr ? `${master.father_name} (${master.curr_addr})` : master.father_name, "Auto-fill Father as EPS Nominee");
       }
       if (master.mother_name) {
         setAuto("p1_mother_name", master.mother_name, "Auto-fill Mother identified elsewhere in kit");
         setAuto("p2_fam2_name", master.mother_name, "Auto-fill Mother as Family Member 2");
         setAuto("p7_fam2_name", master.mother_name, "Auto-fill Mother in ESIC family table");
         setAuto("p7_fam2_rel", "MOTHER", "Auto-fill Relationship");
-        setAuto("p7_fam2_town", master.perm_city || master.curr_city, "Auto-fill from Permanent/Current City");
-        setAuto("p7_fam2_state", master.perm_state || master.curr_state, "Auto-fill from Permanent/Current State");
       }
       if (master.father_dob) {
         setAuto("p2_fam1_dob", master.father_dob, "Auto-fill Father DOB");
         setAuto("p7_fam1_dob", master.father_dob, "Auto-fill Father DOB/Age");
       }
-      // Nominee address / place / date fallbacks from candidate's own entries.
-      setAuto("p6_nom_addr", master.curr_addr || master.perm_addr, "Auto-fill from Candidate Address");
-      setAuto("p11_place", master.curr_city, "Auto-fill from Current City");
-      setAuto("p15_place", master.curr_city, "Auto-fill from Current City");
-      setAuto("p17_place", master.curr_city, "Auto-fill from Current City");
-      setAuto("p17_wit_place", master.curr_city, "Auto-fill from Current City");
-      setAuto("p17_village", master.perm_city, "Auto-fill from Permanent City");
-      setAuto("p17_district", master.perm_city, "Auto-fill from Permanent City");
+      // Nominee cross-fill only when the candidate already entered a nominee.
+      if (raw.p6_nom_name) {
+        setAuto("p16_nom_name", master.perm_addr ? `${raw.p6_nom_name}, ${master.perm_addr}` : raw.p6_nom_name, "Auto-fill Nominee entered on CIS Page 6");
+        setAuto("p9_eps_nominee", master.curr_addr ? `${raw.p6_nom_name} (${master.curr_addr})` : raw.p6_nom_name, "Auto-fill Nominee entered on CIS Page 6");
+        if (/^father$/i.test(raw.p6_nom_rel || "") || (master.father_name && similar(raw.p6_nom_name, master.father_name) >= 0.6)) {
+          setAuto("p16_nom_age", master.father_age, "Auto-fill Father's Age from Page 2");
+          setAuto("p9_eps_nom_dob", master.father_dob, "Auto-fill Father DOB from Page 2");
+        }
+      }
       setAuto("p17_state", master.perm_state, "Auto-fill from Permanent State");
+      setAuto("p11_place", master.curr_city, "Auto-fill Place from Current City");
+      setAuto("p15_place", master.curr_city, "Auto-fill Place from Current City");
+      setAuto("p17_place", master.curr_city, "Auto-fill Place from Current City");
       setAuto("p17_post", master.designation, "Auto-fill Designation already in kit");
-      for (const id of ["p4_date", "p5_date_top", "p9_sub_date", "p11_date", "p15_date", "p17_date", "p17_wit_date", "p18_date"]) {
+      for (const id of ["p4_date", "p5_date_top", "p9_sub_date", "p11_date", "p15_date", "p17_date"]) {
         setAuto(id, master.sign_date, "Auto-fill Signing Date already in kit");
       }
       const stats = {
