@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261217fix2"></script>
+  <script src="static_cis_engine.js?v=20261217fix3"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -869,7 +869,7 @@
 <div class="modal-backdrop" id="signature-modal">
   <div class="modal" style="max-width:520px;">
     <div style="display:flex; align-items:center; justify-content:space-between;">
-      <h3>Add Signature on Page <span id="sig-page-label">1</span></h3>
+      <h3>Add Signature on <span id="sig-page-label">Page 1</span></h3>
       <button type="button" class="mini-btn" onclick="closeModal('signature-modal')">Close</button>
     </div>
     <div style="font-size:12px; color:var(--muted);">Draw your signature below (use mouse or finger), or upload a clear photo of your signature on white paper:</div>
@@ -891,6 +891,9 @@
     </div>
     <label style="font-size:12px; color:var(--muted); display:flex; align-items:center; gap:6px; cursor:pointer;">
       <input type="checkbox" id="sig-transparent-bg" checked /> Remove white paper background (blend cleanly on form line)
+    </label>
+    <label id="sig-all-autofilled-row" style="font-size:12px; color:var(--muted); display:none; align-items:center; gap:6px; cursor:pointer;">
+      <input type="checkbox" id="sig-all-autofilled" /> Apply this signature to all auto-filled pages
     </label>
     <div class="modal-row" style="justify-content:flex-end;">
       <button type="button" onclick="closeModal('signature-modal')">Cancel</button>
@@ -1029,6 +1032,8 @@
     manualAnnotations: [],
     whiteouts: [],
     imageStamps: [],
+    autoFilledPages: {}, // pdfPage -> { templatePage, count }
+    sigTargetPage: null,
     clickMode: false,
     moveBoxMode: false,
     eraseMode: false,
@@ -1209,6 +1214,7 @@
     state.manualAnnotations = [];
     state.whiteouts = [];
     state.imageStamps = [];
+    state.autoFilledPages = {};
     state.currentPage = 1;
     state.selectedFieldId = null;
 
@@ -1273,6 +1279,7 @@
     state.originalUntouchedBytes = null;
     state.pdfBytes = null;
     state.imageStamps = [];
+    state.autoFilledPages = {};
     fileInput.value = "";
   }
 
@@ -1390,6 +1397,8 @@
       infoBar.innerHTML = `<span>Pending Pages: <b>${pendingPagesParam.join(", ")}</b></span><button type="button" class="mini-btn" onclick="filterToAssignedPages=false; renderSidebar();">Show All</button>`;
       container.appendChild(infoBar);
     }
+
+    renderSignAutoFilledCard(container);
 
     const filtered = state.fields.filter(f => {
       const st = getEffectiveStatus(f);
@@ -1515,11 +1524,54 @@
     renderOverlays();
   }
 
+  function markAutoFilledPage(f) {
+    if (!f || f.category === "employer") return;
+    const key = f.page;
+    if (!state.autoFilledPages[key]) {
+      state.autoFilledPages[key] = { templatePage: f.template_page || f.page, count: 0 };
+    }
+    state.autoFilledPages[key].count += 1;
+  }
+
+  function isPageSigned(pdfPage) {
+    return state.imageStamps.some(st => st.page === pdfPage && st.isSignature);
+  }
+
+  function renderSignAutoFilledCard(container) {
+    const pages = Object.keys(state.autoFilledPages).map(Number).sort((a, b) => a - b);
+    if (!pages.length) return;
+    const card = document.createElement("div");
+    card.className = "field-card";
+    card.style.cssText = "cursor:default; border-color:rgba(34,197,94,0.55);";
+    const rows = pages.map(pdfPage => {
+      const info = state.autoFilledPages[pdfPage];
+      const signed = isPageSigned(pdfPage);
+      return `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:4px 0;">
+        <span>CIS Page ${info.templatePage} <span style="color:var(--muted);">(${info.count} auto-filled)</span></span>
+        ${signed
+          ? `<span style="color:#4ade80; font-weight:600;">Signed ✓</span>`
+          : `<button type="button" class="mini-btn primary" onclick="openSignatureForPage(${pdfPage})">✍ Sign</button>`}
+      </div>`;
+    }).join("");
+    card.innerHTML = `
+      <div class="fc-title" style="margin-bottom:4px;">Sign Auto-Filled Pages</div>
+      <div class="fc-meta" style="margin-bottom:6px;">Candidate can sign every page where auto-fill was applied.</div>
+      ${rows}`;
+    container.appendChild(card);
+  }
+
+  async function openSignatureForPage(pdfPage) {
+    state.sigTargetPage = pdfPage;
+    await goToPage(pdfPage);
+    openSignatureModal(pdfPage);
+  }
+
   function applySuggestion(fid, event) {
     if (event) event.stopPropagation();
     const f = state.fields.find(item => item.id === fid);
     if (!f || !f.suggested_value) return;
     delete state.erased[fid];
+    if (!state.edits[fid]) markAutoFilledPage(f);
     state.edits[fid] = f.suggested_value;
     updateStats();
     renderSidebar();
@@ -1531,13 +1583,19 @@
     state.fields.forEach(f => {
       if (f.suggested_value && !state.edits[f.id] && (f.status === "autofillable" || f.status === "error")) {
         state.edits[f.id] = f.suggested_value;
+        markAutoFilledPage(f);
         count++;
       }
     });
     updateStats();
     renderSidebar();
     renderOverlays();
-    if (count === 0) alert("No additional auto-fillable suggestions remaining.");
+    if (count === 0) {
+      alert("No additional auto-fillable suggestions remaining.");
+    } else {
+      const cisPages = Object.values(state.autoFilledPages).map(x => x.templatePage).sort((a, b) => a - b);
+      alert(`${count} field(s) auto-filled on CIS page(s): ${cisPages.join(", ")}.\n\nCandidate can sign each auto-filled page from the "Sign Auto-Filled Pages" list in the sidebar.`);
+    }
   }
 
   async function renderPageToDataUrl(pg) {
@@ -2300,10 +2358,29 @@
   let sigDrawing = false;
   let sigHasInk = false;
 
-  function openSignatureModal() {
-    document.getElementById("sig-page-label").textContent = state.currentPage;
+  function openSignatureModal(pdfPage) {
+    const target = pdfPage || state.currentPage;
+    state.sigTargetPage = target;
+    const info = state.autoFilledPages[target];
+    document.getElementById("sig-page-label").textContent = info ? `CIS Page ${info.templatePage}` : `Page ${target}`;
+    const allRow = document.getElementById("sig-all-autofilled-row");
+    const allChk = document.getElementById("sig-all-autofilled");
+    const autoCount = Object.keys(state.autoFilledPages).length;
+    if (allRow) allRow.style.display = autoCount > 1 ? "flex" : "none";
+    if (allChk) allChk.checked = false;
     clearSignaturePad();
     document.getElementById("signature-modal").classList.add("open");
+  }
+
+  const SIGNATURE_SPOTS = {
+    4: [120, 505], 5: [95, 618], 6: [415, 402], 7: [60, 690], 8: [380, 562],
+    9: [390, 588], 10: [100, 512], 11: [100, 600], 14: [100, 488], 15: [235, 582],
+    16: [390, 640], 17: [400, 278]
+  };
+  function signatureSpotForPdfPage(pdfPage) {
+    const info = state.autoFilledPages[pdfPage];
+    const tpl = info ? info.templatePage : null;
+    return SIGNATURE_SPOTS[tpl] || [390, 690];
   }
 
   function clearSignaturePad() {
@@ -2388,20 +2465,30 @@
   function placeSignatureStamp(trimmed, label) {
     const defaultW = 125;
     const defaultH = Math.max(24, Math.min(90, Math.round(defaultW * (trimmed.height / Math.max(1, trimmed.width)))));
-    state.imageStamps.push({
-      id: "sig_" + Date.now(),
-      page: state.currentPage,
-      x: 380,
-      y: 660,
-      width: defaultW,
-      height: defaultH,
-      name: label || "Signature",
-      maskBackground: false,
-      dataUrl: trimmed.dataUrl
+    const applyAll = document.getElementById("sig-all-autofilled")?.checked;
+    const targets = applyAll && Object.keys(state.autoFilledPages).length
+      ? Object.keys(state.autoFilledPages).map(Number)
+      : [state.sigTargetPage || state.currentPage];
+    targets.forEach((pdfPage, idx) => {
+      // Replace any earlier signature stamp on this page to avoid duplicates.
+      state.imageStamps = state.imageStamps.filter(st => !(st.page === pdfPage && st.isSignature));
+      const [sx, sy] = signatureSpotForPdfPage(pdfPage);
+      state.imageStamps.push({
+        id: "sig_" + Date.now() + "_" + idx,
+        page: pdfPage,
+        x: sx,
+        y: sy,
+        width: defaultW,
+        height: defaultH,
+        name: label || "Signature",
+        isSignature: true,
+        maskBackground: false,
+        dataUrl: trimmed.dataUrl
+      });
     });
     closeModal("signature-modal");
     renderOverlays();
-    if (state.activeTab === "manual") renderSidebar();
+    renderSidebar();
   }
 
   function saveDrawnSignature() {
