@@ -988,7 +988,17 @@
           [["PART - B", "PART B"], 260, 50],
           [["Name and address of the nominee"], 48, 320],
         ]);
-        addScaledField("p9_eps_fam1", p9, "EPF Form 2 (Part B - EPS)", "EPS Family Member 1 (Spouse/Child if any)", "optional", [72, 115, 225, 148], [74, 115, 222, 145], [76, 134], 8.0, p9Shift);
+        const p9FamCols = [
+          ["name", "Family Member Name", [72, 225], 76],
+          ["addr", "Family Member Address", [225, 390], 229],
+          ["dob", "Family Member Date of Birth", [390, 455], 394],
+          ["rel", "Relationship with Member", [455, 550], 459],
+        ];
+        [[115, 148], [148, 185], [185, 222]].forEach(([ry0, ry1], ri) => {
+          for (const [ckey, clbl, [cx0, cx1], px] of p9FamCols) {
+            addScaledField(`p9_fam${ri + 1}_${ckey}`, p9, "EPF Form 2 (Part B - EPS)", `EPS Family Row ${ri + 1} ${clbl}`, "optional", [cx0, ry0, cx1, ry1], [cx0 + 2, ry0 + 2, cx1 - 2, ry1 - 2], [px, ry0 + 19], 7.5, p9Shift);
+          }
+        });
 
         let o = this.rightOf(p9, ["Date:"], { width: 110, height: 15, yMin: 430, yMax: 480, fallback: [65, 455, 175, 470] });
         addField("p9_sub_date", p9, "EPF Form 2 (Part B - EPS)", "Subscriber Date", "mandatory", o.val.replace(/[.…]+/g, "").trim(), o.rect, o.pt);
@@ -1368,7 +1378,7 @@
       applyGroup(["p4_date", "p5_date_top", "p9_sub_date", "p11_date", "p15_date", "p17_date"]);
       applyGroup(["p6_nom_rel", "p9_eps_nom_rel", "p16_nom_rel"]);
       applyGroup(["p11_place", "p15_place", "p17_place"]);
-      applyGroup(["p1_spouse_name", "p9_eps_fam1"]);
+      applyGroup(["p1_spouse_name", "p9_fam3_name"]);
       applyGroup(["p2_fam1_name", "p7_fam1_name"]);
       applyGroup(["p2_fam1_dob", "p7_fam1_dob"]);
       applyGroup(["p2_fam2_name", "p7_fam2_name"]);
@@ -1451,6 +1461,24 @@
           setAuto("p10_partC_rel", otherRel, "Auto-fill Relationship");
           setAuto("p10_partC_pct", "100%", "Auto-fill 100% share");
         }
+      }
+      // Page 9 EPS family table: father, mother, spouse (only if already in kit)
+      if (master.father_name) {
+        setAuto("p9_fam1_name", master.father_name, "Auto-fill Father already in kit");
+        setAuto("p9_fam1_addr", master.perm_addr || master.curr_addr, "Auto-fill Address already in kit");
+        setAuto("p9_fam1_dob", master.father_dob, "Auto-fill Father DOB from Page 2");
+        setAuto("p9_fam1_rel", "FATHER", "Auto-fill Relationship");
+      }
+      if (master.mother_name) {
+        setAuto("p9_fam2_name", master.mother_name, "Auto-fill Mother already in kit");
+        setAuto("p9_fam2_addr", master.perm_addr || master.curr_addr, "Auto-fill Address already in kit");
+        setAuto("p9_fam2_dob", master.mother_dob, "Auto-fill Mother DOB from Page 2");
+        setAuto("p9_fam2_rel", "MOTHER", "Auto-fill Relationship");
+      }
+      if (raw.p1_spouse_name) {
+        setAuto("p9_fam3_name", raw.p1_spouse_name, "Auto-fill Spouse already in kit");
+        setAuto("p9_fam3_addr", master.curr_addr || master.perm_addr, "Auto-fill Address already in kit");
+        setAuto("p9_fam3_rel", /female/i.test(raw.p1_gender || "") ? "HUSBAND" : "WIFE", "Auto-fill Relationship");
       }
       setAuto("p17_state", master.perm_state, "Auto-fill from Permanent State");
       setAuto("p11_place", master.curr_city, "Auto-fill Place from Current City");
