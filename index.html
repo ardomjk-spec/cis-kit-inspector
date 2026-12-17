@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261217fix9"></script>
+  <script src="static_cis_engine.js?v=20261217fix10"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -725,6 +725,7 @@
   <div class="toolbar" id="main-toolbar" style="display:none;">
     <button onclick="resetUpload()">Upload Another PDF</button>
     <button id="auto-fill-all-btn" class="primary" onclick="autoFillAll()">Auto-Fill All Suggested</button>
+    <button id="agent-check-btn" onclick="runAgentCheck()">🤖 Agent Check (Local)</button>
     <button id="pages-docs-btn" onclick="openPagesModal()">Pages &amp; Docs (<span id="pages-btn-count">0</span>)</button>
     <input type="file" id="photo-stamp-input" accept="image/jpeg,image/png,image/webp" style="display:none" />
     <button onclick="triggerPhotoStampPicker()">+ Add Photo</button>
@@ -818,6 +819,18 @@
         </div>
       </div>
       <div class="quick-edit-bar" id="quick-edit-bar"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Local Agent Check Modal -->
+<div class="modal-backdrop" id="agent-modal">
+  <div class="modal modal-wide">
+    <h3>🤖 Agent Check — 100% Local, No Data Leaves This Browser</h3>
+    <div id="agent-report" style="max-height:60vh;overflow:auto;font-size:13.5px;line-height:1.55;"></div>
+    <div class="modal-row" style="justify-content:flex-end;">
+      <button type="button" onclick="closeModal('agent-modal')">Close</button>
+      <button type="button" class="primary" onclick="closeModal('agent-modal');autoFillAll();">Review Auto-Fill</button>
     </div>
   </div>
 </div>
@@ -1595,6 +1608,40 @@
     updateStats();
     renderSidebar();
     renderOverlays();
+  }
+
+  // Local rule-based agent: plan -> check -> verify -> recommend. No network, no cloud AI.
+  function runAgentCheck() {
+    const fields = state.fields || [];
+    const filled = fields.filter(f => f.status === "filled");
+    const auto = fields.filter(f => f.status === "autofillable" && !state.edits[f.id]);
+    const errors = fields.filter(f => f.status === "error");
+    const missing = fields.filter(f => f.status === "missing" && f.category === "mandatory");
+    const employerAuto = auto.filter(f => f.category === "employer");
+    const duplicateAuto = auto.filter(f => f.current_value);
+    const autoPages = [...new Set(auto.map(f => f.template_page || f.page))].sort((a, b) => a - b);
+    const signedPages = new Set((state.imageStamps || []).filter(x => x.isSignature).map(x => x.page));
+    const unsignedAuto = Object.keys(state.autoFilledPages || {}).map(Number).filter(pg => !signedPages.has(pg));
+    const line = (ok, text) => `<div>${ok ? "✅" : "⚠️"} ${text}</div>`;
+    const list = (arr, fmt) => arr.length ? `<ul style="margin:4px 0 8px 18px;padding:0;">${arr.slice(0, 12).map(fmt).join("")}${arr.length > 12 ? `<li>…and ${arr.length - 12} more</li>` : ""}</ul>` : "";
+    let next = "Kit looks ready. Review auto-fill, sign auto-filled pages, then download.";
+    if (errors.length) next = "First fix the errors below, then review auto-fill.";
+    else if (missing.length) next = "Send the discrepancy message to the candidate for the missing items below.";
+    else if (auto.length) next = "Review and approve the auto-fill entries, then sign those pages.";
+    document.getElementById("agent-report").innerHTML = `
+      <div><strong>Plan:</strong> Scan kit → check filled / blank / errors → verify safety rules → recommend next step.</div>
+      <hr>
+      ${line(true, `Scanned ${state.pageCount || 0} page(s), ${fields.length} fields: ${filled.length} filled, ${auto.length} auto-fillable, ${errors.length} errors, ${missing.length} mandatory missing.`)}
+      ${line(employerAuto.length === 0, employerAuto.length === 0 ? "Safety: employer portion will not be auto-filled." : `Safety warning: ${employerAuto.length} employer field(s) in auto-fill list.`)}
+      ${line(duplicateAuto.length === 0, duplicateAuto.length === 0 ? "Safety: no auto-fill will overwrite an already-filled field." : `Safety warning: ${duplicateAuto.length} auto-fill target(s) already have data.`)}
+      ${line(true, "Privacy: this check ran locally in your browser. No candidate data was sent anywhere.")}
+      ${auto.length ? `<div style="margin-top:8px;"><strong>Auto-fill ready on CIS page(s): ${autoPages.join(", ")}</strong></div>` : ""}
+      ${errors.length ? `<div style="margin-top:8px;"><strong>Errors to fix:</strong></div>${list(errors, f => `<li>CIS Page ${f.template_page || f.page} — ${escapeHtml(f.label)}</li>`)}` : ""}
+      ${missing.length ? `<div style="margin-top:8px;"><strong>Mandatory missing (candidate se mangwana hai):</strong></div>${list(missing, f => `<li>CIS Page ${f.template_page || f.page} — ${escapeHtml(f.label)}</li>`)}` : ""}
+      ${unsignedAuto.length ? line(false, `Auto-filled page(s) still unsigned: ${unsignedAuto.join(", ")}`) : ""}
+      <hr>
+      <div><strong>Next step:</strong> ${next}</div>`;
+    document.getElementById("agent-modal").classList.add("open");
   }
 
   function autoFillAll() {
