@@ -1626,6 +1626,61 @@
     };
   }
 
+  // Truly delete typed text blocks inside rects (top-origin coords) from page
+  // content streams, so no white patch is needed. Only simple unscaled text
+  // blocks (candidate/tool entries) are removed; printed template text,
+  // borders and scanned background stay untouched.
+  function stripTextBlocksInRects(pdfDoc, rects) {
+    const removed = new Set();
+    if (!rects.length) return removed;
+    const { PDFName, PDFArray, PDFRawStream, decodePDFRawStream } = global.PDFLib;
+    if (!decodePDFRawStream) return removed;
+    const pages = pdfDoc.getPages();
+    const byPage = {};
+    rects.forEach((r, i) => { (byPage[r.page] = byPage[r.page] || []).push({ ...r, idx: i }); });
+    for (const [pageNum, list] of Object.entries(byPage)) {
+      const page = pages[Number(pageNum) - 1];
+      if (!page) continue;
+      const { pageH } = getPageBox(page);
+      let contents = page.node.get(PDFName.of("Contents"));
+      contents = pdfDoc.context.lookup(contents);
+      const streams = contents instanceof PDFArray
+        ? contents.asArray().map((r) => pdfDoc.context.lookup(r))
+        : [contents];
+      const newStreams = [];
+      let changed = false;
+      for (const stream of streams) {
+        if (!(stream instanceof PDFRawStream)) { newStreams.push(stream); continue; }
+        let text;
+        try { text = new TextDecoder("latin1").decode(decodePDFRawStream(stream).decode()); }
+        catch (e) { newStreams.push(stream); continue; }
+        const out = text.replace(/BT[\s\S]*?ET/g, (block) => {
+          const tm = /1\s+0\s+0\s+1\s+([\d.]+)\s+([\d.]+)\s+Tm/.exec(block);
+          if (!tm || !/(Tj|TJ)/.test(block)) return block;
+          const x = Number(tm[1]);
+          const yTop = pageH - Number(tm[2]);
+          for (const r of list) {
+            if (x >= r.x0 - 2 && x <= r.x1 && yTop >= r.y0 - 14 && yTop <= r.y1 + 4) {
+              removed.add(r.idx); changed = true; return "";
+            }
+          }
+          return block;
+        });
+        if (out !== text) newStreams.push(pdfDoc.context.flateStream(new TextEncoder().encode(out)));
+        else newStreams.push(stream);
+      }
+      if (changed) {
+        if (newStreams.length === 1) page.node.set(PDFName.of("Contents"), newStreams[0]);
+        else {
+          const arr = pdfDoc.context.obj([]);
+          newStreams.forEach((st) => arr.push(st));
+          page.node.set(PDFName.of("Contents"), arr);
+        }
+      }
+    }
+    return removed;
+  }
+
   async function applyEditsToPdfDoc(
     pdfDoc,
     fieldEdits,
@@ -1639,7 +1694,28 @@
     const font = await pdfDoc.embedFont(isBlue ? StandardFonts.Helvetica : StandardFonts.TimesRoman);
     const pages = pdfDoc.getPages();
     const inkColor = isBlue ? rgb(0.05, 0.15, 0.45) : rgb(0, 0, 0);
-    const white = rgb(1, 1, 1);
+    const white = rgb(0.985, 0.985, 0.98);
+    // Clean replace: delete old typed text first; white patch only as fallback.
+    const eraseRects = [];
+    const woRectIdx = new Map(), editRectIdx = new Map(), annRectIdx = new Map();
+    (whiteouts || []).forEach((wo) => {
+      woRectIdx.set(wo, eraseRects.length);
+      eraseRects.push({ page: parseInt(wo.page, 10), x0: Math.min(wo.x0, wo.x1), y0: Math.min(wo.y0, wo.y1), x1: Math.max(wo.x0, wo.x1), y1: Math.max(wo.y0, wo.y1) });
+    });
+    (fieldEdits || []).forEach((edit) => {
+      if ((edit.replace_existing || edit.erase) && edit.rect && edit.rect.length === 4) {
+        editRectIdx.set(edit, eraseRects.length);
+        eraseRects.push({ page: parseInt(edit.page, 10), x0: edit.rect[0], y0: edit.rect[1], x1: edit.rect[2], y1: edit.rect[3] });
+      }
+    });
+    (manualAnnotations || []).forEach((ann) => {
+      if (ann.maskBackground) {
+        const w = ann.wrapWidth >= 40 ? ann.wrapWidth : Math.max(60, (ann.text || "").length * (ann.fontSize || 8) * 0.55);
+        annRectIdx.set(ann, eraseRects.length);
+        eraseRects.push({ page: parseInt(ann.page, 10), x0: Number(ann.x || 50) - 2, y0: Number(ann.y || 50) - (ann.fontSize || 8) - 2, x1: Number(ann.x || 50) + w, y1: Number(ann.y || 50) + 30 });
+      }
+    });
+    const strippedRects = stripTextBlocksInRects(pdfDoc, eraseRects);
 
     for (const wo of whiteouts) {
       const pageNum = parseInt(wo.page, 10);
@@ -1650,6 +1726,7 @@
       const y0 = Number(wo.y0 || 0);
       const x1 = Number(wo.x1 || 0);
       const y1 = Number(wo.y1 || 0);
+      if (strippedRects.has(woRectIdx.get(wo))) continue;
       page.drawRectangle({
         x: ox + Math.min(x0, x1),
         y: oy + pageH - Math.max(y0, y1),
@@ -1669,7 +1746,7 @@
       const pt = edit.insert_point;
       const fontSize = Number(edit.font_size || 8.0);
 
-      if ((edit.replace_existing || edit.erase) && rect && rect.length === 4) {
+      if ((edit.replace_existing || edit.erase) && rect && rect.length === 4 && !strippedRects.has(editRectIdx.get(edit))) {
         const [x0, y0, x1, y1] = rect;
         page.drawRectangle({
           x: ox + x0,
@@ -1761,7 +1838,7 @@
       }
       const lineH = fontSize * 1.25;
 
-      if (ann.maskBackground) {
+      if (ann.maskBackground && !strippedRects.has(annRectIdx.get(ann))) {
         const maxChars = Math.max(...lines.map((l) => l.length));
         const w = wrapWidth >= 40 ? wrapWidth + 4 : Math.max(60, maxChars * fontSize * 0.55);
         const h = lines.length * lineH + 4;
