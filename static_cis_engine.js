@@ -1739,12 +1739,31 @@
       const x = Number(ann.x || 50);
       const y = Number(ann.y || 50);
       const fontSize = Number(ann.fontSize || 8.0);
-      const lines = rawText.split(/\r?\n/);
+      let lines = rawText.split(/\r?\n/);
+      const wrapWidth = Number(ann.wrapWidth || 0);
+      if (wrapWidth >= 40) {
+        const wrapped = [];
+        for (const para of lines) {
+          let cur = "";
+          for (const word of para.split(/\s+/).filter(Boolean)) {
+            const trial = cur ? cur + " " + word : word;
+            if (cur && font.widthOfTextAtSize(trial, fontSize) > wrapWidth) { wrapped.push(cur); cur = word; }
+            else cur = trial;
+            while (font.widthOfTextAtSize(cur, fontSize) > wrapWidth && cur.length > 1) {
+              let cut = cur.length - 1;
+              while (cut > 1 && font.widthOfTextAtSize(cur.slice(0, cut), fontSize) > wrapWidth) cut--;
+              wrapped.push(cur.slice(0, cut)); cur = cur.slice(cut);
+            }
+          }
+          wrapped.push(cur);
+        }
+        lines = wrapped;
+      }
       const lineH = fontSize * 1.25;
 
       if (ann.maskBackground) {
         const maxChars = Math.max(...lines.map((l) => l.length));
-        const w = Math.max(60, maxChars * fontSize * 0.55);
+        const w = wrapWidth >= 40 ? wrapWidth + 4 : Math.max(60, maxChars * fontSize * 0.55);
         const h = lines.length * lineH + 4;
         page.drawRectangle({
           x: ox + x - 2,
