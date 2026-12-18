@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261217fix13"></script>
+  <script src="static_cis_engine.js?v=20261218fix14"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -885,6 +885,12 @@
       </label>
       <label style="font-size:12.5px; display:flex; align-items:center; gap:6px; cursor:pointer;">
         <input type="checkbox" id="manual-mask" /> Cover old text (white background)
+      </label>
+      <label style="font-size:12.5px; display:flex; align-items:center; gap:6px; cursor:pointer;">
+        <input type="checkbox" id="manual-wrap" checked /> Wrap text
+      </label>
+      <label style="font-size:12.5px;">Width:
+        <input type="number" id="manual-wrap-width" value="200" min="40" max="520" step="10" style="width:70px;" /> pt
       </label>
     </div>
     <div class="modal-row" style="justify-content:space-between;">
@@ -2022,6 +2028,13 @@
       el.style.left = `${ann.x * scale}px`;
       el.style.top = `${(ann.y - ann.fontSize * 0.92) * scale}px`;
       el.style.fontSize = `${ann.fontSize * scale}px`;
+      if (ann.wrapWidth) {
+        el.style.whiteSpace = "pre-wrap";
+        el.style.wordBreak = "break-word";
+        el.style.maxWidth = `${ann.wrapWidth * scale}px`;
+        el.style.width = `${ann.wrapWidth * scale}px`;
+        el.style.boxSizing = "border-box";
+      }
       el.textContent = ann.text;
       el.title = "Drag to move, or click to edit/delete";
       let dragged = false;
@@ -2183,6 +2196,8 @@
     document.getElementById("manual-text-input").value = "";
     document.getElementById("manual-font-size").value = 8;
     document.getElementById("manual-mask").checked = false;
+    document.getElementById("manual-wrap").checked = true;
+    document.getElementById("manual-wrap-width").value = 200;
     document.getElementById("manual-delete-btn").style.display = "none";
     document.getElementById("manual-modal").classList.add("open");
     setTimeout(() => document.getElementById("manual-text-input").focus(), 50);
@@ -2194,6 +2209,8 @@
     document.getElementById("manual-text-input").value = ann.text;
     document.getElementById("manual-font-size").value = ann.fontSize;
     document.getElementById("manual-mask").checked = !!ann.maskBackground;
+    document.getElementById("manual-wrap").checked = !!ann.wrapWidth;
+    document.getElementById("manual-wrap-width").value = ann.wrapWidth || 200;
     document.getElementById("manual-delete-btn").style.display = "inline-flex";
     document.getElementById("manual-modal").classList.add("open");
     setTimeout(() => document.getElementById("manual-text-input").focus(), 50);
@@ -2220,6 +2237,8 @@
     }
     const fontSize = parseFloat(document.getElementById("manual-font-size").value) || 9;
     const maskBackground = document.getElementById("manual-mask").checked;
+    const wrapWidth = document.getElementById("manual-wrap").checked
+      ? Math.max(40, parseFloat(document.getElementById("manual-wrap-width").value) || 200) : 0;
 
     if (state.pendingClick.editId) {
       if (!text) {
@@ -2230,6 +2249,7 @@
           ann.text = text;
           ann.fontSize = fontSize;
           ann.maskBackground = maskBackground;
+          ann.wrapWidth = wrapWidth;
         }
       }
     } else if (text) {
@@ -2240,7 +2260,8 @@
         y: state.pendingClick.y,
         text,
         fontSize,
-        maskBackground
+        maskBackground,
+        wrapWidth
       });
     }
     closeModal("manual-modal");
