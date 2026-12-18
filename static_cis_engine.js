@@ -1,5 +1,5 @@
 /**
- * Client-Side CIS Kit PDF Parser, Cross-Page Validator, Auto-Filler. & Exporter
+ * Client-Side CIS Kit PDF Parser, Cross-Page Validator, Auto-Filler & Exporter
  * Runs 100% in the browser using PDF.js + pdf-lib (zero server required).
  */
 
