@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261218fix15"></script>
+  <script src="static_cis_engine.js?v=20261218fix16"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -909,6 +909,10 @@
     <div style="display:flex; align-items:center; justify-content:space-between;">
       <h3>Add Signature on <span id="sig-page-label">Page 1</span></h3>
       <button type="button" class="mini-btn" onclick="closeModal('signature-modal')">Close</button>
+    </div>
+    <div id="saved-signatures" style="display:none; margin-bottom:10px;">
+      <div style="font-size:12px; color:var(--muted); margin-bottom:6px;">Saved signatures (is device par hamesha ke liye save — ek click mein dobara use karo):</div>
+      <div id="saved-signature-list" style="display:flex; gap:8px; flex-wrap:wrap;"></div>
     </div>
     <div style="font-size:12px; color:var(--muted);">Draw your signature below (use mouse or finger), or upload a clear photo of your signature on white paper:</div>
     <canvas id="sig-pad-canvas" class="sig-pad-canvas" width="480" height="160"></canvas>
@@ -2485,6 +2489,7 @@
     if (allRow) allRow.style.display = autoCount > 1 ? "flex" : "none";
     if (allChk) allChk.checked = false;
     clearSignaturePad();
+    renderSavedSignatures();
     document.getElementById("signature-modal").classList.add("open");
   }
 
@@ -2584,6 +2589,47 @@
     return { dataUrl: out.toDataURL("image/png"), width: tw, height: th };
   }
 
+  const SAVED_SIG_KEY = "cisSavedSignatures";
+  function loadSavedSignatures() {
+    try { return JSON.parse(localStorage.getItem(SAVED_SIG_KEY) || "[]"); } catch (e) { return []; }
+  }
+  function storeSavedSignatures(list) {
+    try { localStorage.setItem(SAVED_SIG_KEY, JSON.stringify(list.slice(0, 20))); } catch (e) {}
+  }
+  function saveSignatureForever(trimmed, label) {
+    if (!trimmed || !trimmed.dataUrl) return;
+    const list = loadSavedSignatures();
+    if (list.some(x => x.dataUrl === trimmed.dataUrl)) return;
+    list.unshift({ id: "ss_" + Date.now(), name: label || "Signature", dataUrl: trimmed.dataUrl, width: trimmed.width, height: trimmed.height, created: new Date().toISOString() });
+    storeSavedSignatures(list);
+  }
+  function renderSavedSignatures() {
+    const wrap = document.getElementById("saved-signatures");
+    const listEl = document.getElementById("saved-signature-list");
+    if (!wrap || !listEl) return;
+    const list = loadSavedSignatures();
+    wrap.style.display = list.length ? "block" : "none";
+    listEl.innerHTML = "";
+    list.forEach(sig => {
+      const card = document.createElement("div");
+      card.style.cssText = "border:1px solid var(--border);border-radius:8px;padding:6px;background:#fff;width:150px;";
+      const img = document.createElement("img");
+      img.src = sig.dataUrl; img.alt = sig.name;
+      img.style.cssText = "width:100%;height:44px;object-fit:contain;display:block;";
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:6px;margin-top:6px;";
+      const useBtn = document.createElement("button");
+      useBtn.type = "button"; useBtn.className = "mini-btn primary"; useBtn.textContent = "Use";
+      useBtn.onclick = () => placeSignatureStamp({ dataUrl: sig.dataUrl, width: sig.width, height: sig.height }, sig.name);
+      const delBtn = document.createElement("button");
+      delBtn.type = "button"; delBtn.className = "mini-btn danger"; delBtn.textContent = "Delete";
+      delBtn.onclick = () => { storeSavedSignatures(loadSavedSignatures().filter(x => x.id !== sig.id)); renderSavedSignatures(); };
+      row.appendChild(useBtn); row.appendChild(delBtn);
+      card.appendChild(img); card.appendChild(row);
+      listEl.appendChild(card);
+    });
+  }
+
   function placeSignatureStamp(trimmed, label) {
     const defaultW = 125;
     const defaultH = Math.max(24, Math.min(90, Math.round(defaultW * (trimmed.height / Math.max(1, trimmed.width)))));
@@ -2608,6 +2654,7 @@
         dataUrl: trimmed.dataUrl
       });
     });
+    saveSignatureForever(trimmed, label);
     closeModal("signature-modal");
     renderOverlays();
     renderSidebar();
