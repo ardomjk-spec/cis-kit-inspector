@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261218fix16"></script>
+  <script src="static_cis_engine.js?v=20261218fix18"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -726,6 +726,8 @@
     <button onclick="resetUpload()">Upload Another PDF</button>
     <button id="auto-fill-all-btn" class="primary" onclick="autoFillAll()">Auto-Fill All Suggested</button>
     <button id="agent-check-btn" onclick="runAgentCheck()">🤖 Agent Check (Local)</button>
+    <button id="transfer-clean-btn" class="primary" onclick="transferToCleanKit()" title="Uploaded pages ka data saaf blank CIS kit mein transfer karo">⇄ Transfer to Clean Kit</button>
+    <input type="file" id="clean-template-input" accept="application/pdf" style="display:none" />
     <button id="pages-docs-btn" onclick="openPagesModal()">Pages &amp; Docs (<span id="pages-btn-count">0</span>)</button>
     <input type="file" id="photo-stamp-input" accept="image/jpeg,image/png,image/webp" style="display:none" />
     <button onclick="triggerPhotoStampPicker()">+ Add Photo</button>
@@ -914,6 +916,9 @@
       <div style="font-size:12px; color:var(--muted); margin-bottom:6px;">Saved signatures (is device par hamesha ke liye save — ek click mein dobara use karo):</div>
       <div id="saved-signature-list" style="display:flex; gap:8px; flex-wrap:wrap;"></div>
     </div>
+    <label style="display:block; font-size:12px; color:var(--muted); margin-bottom:8px;">Ye signature kis ka hai? (candidate ka naam — save hote waqt yehi naam dikhega)
+      <input type="text" id="sig-name-input" placeholder="Candidate ka naam" style="display:block; width:100%; margin-top:4px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 9px; font-size:13px; box-sizing:border-box;" />
+    </label>
     <div style="font-size:12px; color:var(--muted);">Draw your signature below (use mouse or finger), or upload a clear photo of your signature on white paper:</div>
     <canvas id="sig-pad-canvas" class="sig-pad-canvas" width="480" height="160"></canvas>
     <div class="modal-row" style="justify-content:space-between;">
@@ -1623,6 +1628,78 @@
   }
 
   // Local rule-based agent: plan -> check -> verify -> recommend. No network, no cloud AI.
+  // Transfer uploaded pages' data into the clean blank CIS template.
+  // Clean template is asked once, then remembered on this device.
+  const CLEAN_TEMPLATE_KEY = "cisCleanTemplateB64";
+  function bytesToB64(bytes) {
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+    return btoa(bin);
+  }
+  function b64ToBytes(b64) {
+    const bin = atob(b64); const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  async function transferToCleanKit() {
+    if (!state.fields || !state.fields.length) { alert("Pehle candidate ke pages upload karo."); return; }
+    let tplB64 = null;
+    try { tplB64 = localStorage.getItem(CLEAN_TEMPLATE_KEY); } catch (e) {}
+    if (!tplB64) {
+      alert("Ek baar apni saaf blank CIS kit (18 pages wali) select karo. Ye is device par yaad reh jayegi, dobara nahi mangega.");
+      document.getElementById("clean-template-input").click();
+      return;
+    }
+    await doTransferToCleanKit(b64ToBytes(tplB64));
+  }
+  document.getElementById("clean-template-input").addEventListener("change", async (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!file) return;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    try { localStorage.setItem(CLEAN_TEMPLATE_KEY, bytesToB64(bytes)); } catch (err) {}
+    await doTransferToCleanKit(bytes);
+  });
+  async function doTransferToCleanKit(templateBytes) {
+    try {
+      // Capture candidate data from uploaded pages (employer portion excluded)
+      const values = {};
+      const tplPages = new Set();
+      state.fields.forEach(f => {
+        if (f.template_page) tplPages.add(f.template_page);
+        const v = (state.edits[f.id] !== undefined ? state.edits[f.id] : f.current_value || "").trim();
+        if (v && f.category !== "employer") values[f.id] = v;
+      });
+      const pagesWanted = [...tplPages].sort((a, b) => a - b);
+      if (!pagesWanted.length) { alert("Ye pages CIS kit ke nahi lag rahe."); return; }
+      // Build clean doc with only those CIS pages, in order
+      const { PDFDocument } = window.PDFLib;
+      const tplDoc = await PDFDocument.load(templateBytes.slice());
+      if (tplDoc.getPageCount() < Math.max(...pagesWanted)) {
+        alert("Clean template mein itne pages nahi hain. Poori 18-page blank CIS kit select karo.");
+        try { localStorage.removeItem(CLEAN_TEMPLATE_KEY); } catch (e) {}
+        return;
+      }
+      const outDoc = await PDFDocument.create();
+      const copied = await outDoc.copyPages(tplDoc, pagesWanted.map(p => p - 1));
+      copied.forEach(pg => outDoc.addPage(pg));
+      const cleanBytes = await outDoc.save();
+      const oldName = state.filename || "CIS_Kit.pdf";
+      state.filename = "Clean_" + oldName;
+      state.signatureInfo = { hasSignature: false, signatureCount: 0, signers: [] };
+      await loadWorkingPdfIntoWorkspace(cleanBytes);
+      // Put captured data into the clean pages as editable entries
+      let placed = 0;
+      state.fields.forEach(f => {
+        if (values[f.id]) { state.edits[f.id] = values[f.id]; placed++; }
+      });
+      updateStats(); renderSidebar(); renderOverlays();
+      alert(`Ho gaya! CIS page ${pagesWanted.join(", ")} ka data saaf clean kit mein aa gaya hai (${placed} entries).\n\nAb har entry sahi jagah par hai — click karke edit karo, blank jagah Auto-Fill se bharo, galat entry delete karo, phir sign karke download karo.`);
+    } catch (err) {
+      alert("Transfer nahi ho saka: " + err.message);
+    }
+  }
+
   function runAgentCheck() {
     const fields = state.fields || [];
     const filled = fields.filter(f => f.status === "filled");
@@ -2488,6 +2565,8 @@
     const autoCount = Object.keys(state.autoFilledPages).length;
     if (allRow) allRow.style.display = autoCount > 1 ? "flex" : "none";
     if (allChk) allChk.checked = false;
+    const nameInput = document.getElementById("sig-name-input");
+    if (nameInput) nameInput.value = (state.masterProfile && state.masterProfile.name) || "";
     clearSignaturePad();
     renderSavedSignatures();
     document.getElementById("signature-modal").classList.add("open");
@@ -2594,14 +2673,25 @@
     try { return JSON.parse(localStorage.getItem(SAVED_SIG_KEY) || "[]"); } catch (e) { return []; }
   }
   function storeSavedSignatures(list) {
-    try { localStorage.setItem(SAVED_SIG_KEY, JSON.stringify(list.slice(0, 20))); } catch (e) {}
+    try { localStorage.setItem(SAVED_SIG_KEY, JSON.stringify(list.slice(0, 50))); return true; } catch (e) { return false; }
+  }
+  function signatureLabelFromInput(fallback) {
+    const typed = (document.getElementById("sig-name-input")?.value || "").trim();
+    const kitName = ((state.masterProfile && state.masterProfile.name) || "").trim();
+    return typed || kitName || fallback || "Signature";
+  }
+  function isUnlabeledSignature(name) {
+    return !name || name === "Signature" || /\.(png|jpe?g|webp)$/i.test(name);
+  }
+  function normalizeSigName(name) {
+    return String(name || "").toUpperCase().replace(/[^A-Z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
   }
   function saveSignatureForever(trimmed, label) {
-    if (!trimmed || !trimmed.dataUrl) return;
+    if (!trimmed || !trimmed.dataUrl) return false;
     const list = loadSavedSignatures();
-    if (list.some(x => x.dataUrl === trimmed.dataUrl)) return;
+    if (list.some(x => x.dataUrl === trimmed.dataUrl)) return true;
     list.unshift({ id: "ss_" + Date.now(), name: label || "Signature", dataUrl: trimmed.dataUrl, width: trimmed.width, height: trimmed.height, created: new Date().toISOString() });
-    storeSavedSignatures(list);
+    return storeSavedSignatures(list);
   }
   function renderSavedSignatures() {
     const wrap = document.getElementById("saved-signatures");
@@ -2616,16 +2706,31 @@
       const img = document.createElement("img");
       img.src = sig.dataUrl; img.alt = sig.name;
       img.style.cssText = "width:100%;height:44px;object-fit:contain;display:block;";
+      const nameEl = document.createElement("div");
+      nameEl.textContent = isUnlabeledSignature(sig.name) ? "Naam nahi diya" : sig.name;
+      nameEl.title = nameEl.textContent;
+      nameEl.style.cssText = "font-size:12px;font-weight:600;color:#111827;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;";
+      const dateEl = document.createElement("div");
+      const savedOn = sig.created ? new Date(sig.created) : null;
+      dateEl.textContent = savedOn && !isNaN(savedOn) ? "Save: " + savedOn.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";
+      dateEl.style.cssText = "font-size:11px;color:#6b7280;";
       const row = document.createElement("div");
       row.style.cssText = "display:flex;gap:6px;margin-top:6px;";
       const useBtn = document.createElement("button");
       useBtn.type = "button"; useBtn.className = "mini-btn primary"; useBtn.textContent = "Use";
-      useBtn.onclick = () => placeSignatureStamp({ dataUrl: sig.dataUrl, width: sig.width, height: sig.height }, sig.name);
+      useBtn.onclick = () => {
+        const kitName = ((state.masterProfile && state.masterProfile.name) || "").trim();
+        if (kitName && !isUnlabeledSignature(sig.name) && normalizeSigName(sig.name) !== normalizeSigName(kitName)) {
+          const ok = confirm(`Ruko She'ikh — ye signature "${sig.name}" ka save hai, lekin abhi khuli kit "${kitName}" ki hai.\n\nGalat candidate ka signature lag sakta hai. Phir bhi lagana hai?`);
+          if (!ok) return;
+        }
+        placeSignatureStamp({ dataUrl: sig.dataUrl, width: sig.width, height: sig.height }, sig.name);
+      };
       const delBtn = document.createElement("button");
       delBtn.type = "button"; delBtn.className = "mini-btn danger"; delBtn.textContent = "Delete";
       delBtn.onclick = () => { storeSavedSignatures(loadSavedSignatures().filter(x => x.id !== sig.id)); renderSavedSignatures(); };
       row.appendChild(useBtn); row.appendChild(delBtn);
-      card.appendChild(img); card.appendChild(row);
+      card.appendChild(img); card.appendChild(nameEl); card.appendChild(dateEl); card.appendChild(row);
       listEl.appendChild(card);
     });
   }
@@ -2654,8 +2759,9 @@
         dataUrl: trimmed.dataUrl
       });
     });
-    saveSignatureForever(trimmed, label);
+    const savedOk = saveSignatureForever(trimmed, label);
     closeModal("signature-modal");
+    if (!savedOk) alert("Signature page par lag gaya hai, lekin is device par save nahi ho saka — browser storage full ho sakti hai. Kuch purane saved signatures Delete karke dobara try karo.");
     renderOverlays();
     renderSidebar();
   }
@@ -2675,7 +2781,7 @@
       alert("Signature pad is empty.");
       return;
     }
-    placeSignatureStamp(trimmed, "Signature");
+    placeSignatureStamp(trimmed, signatureLabelFromInput("Signature"));
   }
 
   document.getElementById("sig-upload-input").addEventListener("change", async (e) => {
@@ -2702,7 +2808,7 @@
         alert("Could not detect signature strokes in this image.");
         return;
       }
-      placeSignatureStamp(trimmed, file.name || "Signature");
+      placeSignatureStamp(trimmed, signatureLabelFromInput("Signature"));
     } catch (err) {
       alert("Could not load signature image: " + err.message);
     } finally {
