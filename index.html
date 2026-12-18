@@ -6,7 +6,7 @@
   <title>CIS Kit Inspector &amp; Auto-Filler (100% Client-Side)</title>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js"></script>
-  <script src="static_cis_engine.js?v=20261218fix18"></script>
+  <script src="static_cis_engine.js?v=20261218fix19"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -380,7 +380,10 @@
     .field-box.missing { border: 1.5px dashed rgba(239,68,68,0.85); background: rgba(239,68,68,0.12); }
     .field-box.error { border: 1.5px solid rgba(245,158,11,0.95); background: rgba(245,158,11,0.16); }
     .field-box.autofillable { border: 1.5px dashed rgba(56,189,248,0.9); background: rgba(56,189,248,0.14); }
-    .field-box.filled { border: 1px solid rgba(16,185,129,0.35); background: rgba(16,185,129,0.06); }
+    .field-box.filled { border: 1.5px solid rgba(16,185,129,0.75); background: rgba(16,185,129,0.10); }
+    .field-box { cursor: pointer; }
+    .field-box .box-label { position:absolute; top:-9px; left:0; font-size:8.5px; line-height:1; background:rgba(15,23,42,0.85); color:#fff; padding:1px 4px; border-radius:3px; white-space:nowrap; pointer-events:none; opacity:0; transition:opacity .15s; z-index:6; }
+    .field-box:hover .box-label, .field-box.active-box .box-label { opacity:1; }
     .field-box.employer { border: 1px dashed rgba(148,163,184,0.65); background: rgba(148,163,184,0.09); }
     .field-box.erased { border: 1.5px dashed #ef4444; background: rgba(255,255,255,0.95); }
     .field-box.active-box { box-shadow: 0 0 0 2px #3b82f6; z-index: 5; }
@@ -1830,6 +1833,10 @@
       box.style.top = `${y0 * scale}px`;
       box.style.width = `${Math.max(16, (x1 - x0) * scale)}px`;
       box.style.height = `${Math.max(12, (y1 - y0) * scale)}px`;
+      const boxLabel = document.createElement("span");
+      boxLabel.className = "box-label";
+      boxLabel.textContent = f.label;
+      box.appendChild(boxLabel);
       box.title = state.moveBoxMode
         ? `${f.label} — Drag box to move, or drag blue corner to resize`
         : `${f.label}: ${f.issue_message || f.current_value || "Filled"}`;
@@ -2194,11 +2201,12 @@
     if (state.eraseMode) el.textContent = "Eraser ON: Click & drag a box over any old text/cell to erase it!";
     else if (state.moveBoxMode) el.textContent = "Move Boxes ON: Drag any field box to move it, or drag blue corner to resize!";
     else if (state.clickMode) el.textContent = "Write Mode ON: Click anywhere on the page to place text!";
-    else el.textContent = "Drag any blue text to move it, or double-click anywhere to add text";
+    else el.textContent = "Har jagah box hai — box par click karke likho, ya page par kahin bhi click karo, wahan likhne ka box khul jayega";
   }
 
   function handlePageClick(event) {
-    if (!state.clickMode || state.eraseMode) return;
+    if (state.eraseMode || state.moveBoxMode) return;
+    if (event.target.closest && event.target.closest(".field-box,.manual-badge,.live-text-preview,.photo-stamp-box,.whiteout-box")) return;
     openManualAtEvent(event);
   }
 
